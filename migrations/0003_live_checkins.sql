@@ -1,5 +1,5 @@
 -- Live check-in logger (/live): net times, backup net control, and one row per check-in.
--- Apply once: wrangler d1 execute w4trc_netlogs --remote --file=migrations/0003_live_checkins.sql
+-- Applied to production 2026-12-21 (recorded in d1_migrations). New migrations: wrangler d1 migrations apply w4trc_netlogs --remote
 -- (ALTER TABLE ... ADD COLUMN is not repeatable; running it twice errors on the first line and changes nothing.)
 
 ALTER TABLE nets ADD COLUMN start_time TEXT;               -- ISO 8601 UTC, when net control opened the net

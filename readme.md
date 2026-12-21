@@ -82,9 +82,9 @@ wrangler d1 execute w4trc_netlogs --local --file=migrations/0001_init.sql
 wrangler d1 execute w4trc_netlogs --file=migrations/0001_init.sql
 ```
 
-Migrations are applied by hand, once each, in order: `0001_init.sql`, `0002_net_signups.sql`,
-`0003_live_checkins.sql` (adds start/end times, backup net control, `net_checkins` and `callsign_cache`).
-Apply `0003` before deploying the live logger, or `/live/submit` fails. Tests apply all of them automatically.
+Production tracks applied migrations in the `d1_migrations` table (0001–0003 are applied), so new ones go in
+with `wrangler d1 migrations apply w4trc_netlogs --remote`, which skips what's already there. `0003_live_checkins.sql`
+adds start/end times, backup net control, `net_checkins` and `callsign_cache`. Tests apply all of them automatically.
 
 ### Query production DB
 
