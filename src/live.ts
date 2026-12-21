@@ -172,57 +172,88 @@ export function json(data: unknown, status = 200) {
 /* ---------- page ---------- */
 
 export const LIVE_STYLES = `
-  .live-top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+  /* Live page header: eyebrow, title, and the on-air indicator */
+  .live-hero { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+  .live-hero p.muted { max-width: 60ch; margin: 0; }
+  .eyebrow { color: var(--amber); font-size: .76rem; font-weight: 700; letter-spacing: .2em; text-transform: uppercase; margin-bottom: 6px; }
+  .onair { display:flex; align-items:center; gap:10px; padding: 10px 16px; border-radius: 999px; border: 1px solid var(--border-strong);
+           background: rgba(255,255,255,.03); color: var(--muted); font-weight: 700; letter-spacing: .08em; text-transform: uppercase; font-size: .82rem; white-space: nowrap; }
+  .onair .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); }
+  .onair .clock { font-family: var(--mono); letter-spacing: 0; font-size: 1rem; color: var(--text); text-transform: none; }
+  .onair.live { border-color: rgba(239,68,68,.55); background: rgba(239,68,68,.12); color: #fecaca; box-shadow: 0 0 24px -6px rgba(239,68,68,.6); }
+  .onair.live .dot { background: #ef4444; box-shadow: 0 0 0 0 rgba(239,68,68,.7); animation: onair 1.6s infinite; }
+  .onair.closed { border-color: rgba(245,165,36,.4); color: var(--amber-soft); }
+  .onair.closed .dot { background: var(--amber); }
+  @keyframes onair { 0% { box-shadow: 0 0 0 0 rgba(239,68,68,.7); } 70% { box-shadow: 0 0 0 10px rgba(239,68,68,0); } 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0); } }
+  @media (prefers-reduced-motion: reduce) { .onair.live .dot { animation: none; } }
+
+  /* Numbered sections */
+  .sec { padding-top: 22px; }
+  .sec + .sec { margin-top: 6px; }
+  .sec-h { display:flex; align-items:center; gap:10px; margin: 0 0 4px; font-size: 1.1rem; font-weight: 600; color: var(--text); }
+  .sec-h span { display:inline-grid; place-items:center; width: 26px; height: 26px; border-radius: 8px; font-size: .85rem;
+                background: rgba(245,165,36,.14); color: var(--amber); border: 1px solid rgba(245,165,36,.35); font-family: var(--mono); }
   .grid-3 { display:grid; gap:14px; grid-template-columns: 1fr; }
   @media (min-width: 900px) { .grid-3 { grid-template-columns: 1fr 1fr 1fr; } }
   .timebox { display:flex; gap:8px; align-items:center; }
   .timebox input { flex:1; }
   .timebox .btn, .entry .btn { margin-top:0; white-space:nowrap; }
-  .entry { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:18px; padding:14px; border:1px solid var(--accent-b); border-radius:14px; background:var(--panel-2); }
-  .entry input[type=text] { flex:1; min-width:180px; font-size:1.35rem; text-transform:uppercase; letter-spacing:.04em; }
+  .entry { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:14px; border:1px solid rgba(245,165,36,.45); border-radius:16px;
+           background: linear-gradient(180deg, rgba(245,165,36,.08), rgba(245,165,36,.02)), var(--panel-2); box-shadow: 0 0 0 4px rgba(245,165,36,.05), 0 18px 36px -18px rgba(245,165,36,.35); }
+  .entry input[type=text] { flex:1; min-width:180px; font-family: var(--mono); font-weight:700; font-size:1.4rem; text-transform:uppercase; letter-spacing:.06em; }
   .chk { display:inline-flex; align-items:center; gap:6px; font-weight:600; margin:0; white-space:nowrap; }
   .chk input { width:auto; transform:scale(1.25); }
-  .stats { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
-  .stat { background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:6px 10px; color:var(--muted); }
-  .stat strong { color:var(--text); }
+  .stats { display:grid; grid-template-columns: repeat(5, 1fr); gap:10px; margin-top:14px; }
+  .stat { background: rgba(255,255,255,.025); border:1px solid var(--border); border-radius:14px; padding:10px 14px; color:var(--muted); font-size:.78rem; letter-spacing:.1em; text-transform:uppercase; font-weight:600; }
+  .stat strong { display:block; color:var(--text); font-family: var(--display); font-size:1.9rem; line-height:1.1; letter-spacing:0; }
+  .stat.s-in strong { color: var(--amber); }
+  .stat.s-cm strong { color: #fde68a; }
+  .stat.s-an strong { color: #c4b5fd; }
   #checkins td { vertical-align:middle; }
   #checkins input.name, #checkins input.note { padding:6px 8px; border-radius:8px; }
   #checkins tr.out td { opacity:.55; }
-  #checkins tr.flash { outline:2px solid #ffd166; }
-  .call { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight:700; font-size:1.05rem; }
+  #checkins tbody tr:hover td { background: rgba(255,255,255,.02); }
+  #checkins tr.flash { outline:2px solid var(--amber); }
+  .call { font-family: var(--mono); font-weight:700; font-size:1.05rem; letter-spacing:.03em; color:#fff; }
+  .c-pos { color: var(--faint); font-family: var(--mono); }
   .badge { display:inline-block; font-size:.75rem; padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); white-space:nowrap; }
   .badge.member { background:#123a24; border-color:#1d5d36; color:#bff3cf; }
-  .badge.local_ham { background:#1d2a4d; border-color:#3f4d7f; color:#cdd8ff; }
+  .badge.local_ham { background:rgba(59,130,246,.14); border-color:rgba(59,130,246,.45); color:#bfdbfe; }
   .badge.not_found { background:#3a2412; border-color:#7a4a1d; color:#ffd9b0; }
   .t { color:var(--muted); font-size:.8rem; display:block; }
   .x { background:transparent; border:1px solid var(--border); color:var(--muted); border-radius:8px; padding:4px 9px; cursor:pointer; }
+  .x:hover { color:#fecaca; border-color: rgba(239,68,68,.5); }
   #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
   .tog .lbl, .pos-m { display:none; }
   /* In & out / Comment / Announcement: one choice per caller */
-  .seg { display:inline-flex; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
-  .seg button { background:transparent; border:0; border-right:1px solid var(--border); color:var(--muted); font:inherit; font-weight:700; padding:7px 10px; cursor:pointer; white-space:nowrap; }
+  .seg { display:inline-flex; border:1px solid var(--border-strong); border-radius:12px; overflow:hidden; background: rgba(5,8,15,.5); }
+  .seg button { background:transparent; border:0; border-right:1px solid var(--border); color:var(--muted); font:inherit; font-weight:700; padding:7px 10px; cursor:pointer; white-space:nowrap; transition: background .12s, color .12s; }
+  .seg button:hover { color: var(--text); }
   .seg button:last-child { border-right:0; }
-  .seg button.on[data-type="in_out"] { background:#123a24; color:#bff3cf; }
-  .seg button.on[data-type="comment"] { background:#3d3410; color:#ffe9a8; }
-  .seg button.on[data-type="announcement"] { background:#2b1d4d; color:#e0d2ff; }
-  .goback { margin-top:10px; padding:10px 12px; border:1px solid #8a7420; background:#2a2410; border-radius:12px; color:#ffe9a8; }
-  .goback button { background:transparent; border:1px solid #8a7420; color:#ffe9a8; border-radius:999px; padding:4px 10px; margin:2px 4px 2px 0; font:inherit; font-weight:700; cursor:pointer; }
+  .seg button.on[data-type="in_out"] { background:#14532d; color:#bbf7d0; }
+  .seg button.on[data-type="comment"] { background:#78350f; color:#fde68a; }
+  .seg button.on[data-type="announcement"] { background:#4c1d95; color:#ddd6fe; }
+  .goback { margin-top:12px; padding:12px 14px; border:1px solid rgba(245,165,36,.45); background: linear-gradient(90deg, rgba(245,165,36,.16), rgba(245,165,36,.04)); border-radius:14px; color:#fde68a; }
+  .goback button { background: rgba(0,0,0,.2); border:1px solid rgba(245,165,36,.5); color:#fde68a; border-radius:999px; padding:4px 12px; margin:2px 4px 2px 0; font-family: var(--mono); font-weight:700; cursor:pointer; }
   .goback button.done { opacity:.5; text-decoration:line-through; }
   input, textarea { font-size:16px; } /* 16px or more stops iOS Safari zooming in on focus */
 
   /* Phones: each check-in becomes a card with big toggles, and the callsign bar stays on screen */
   @media (max-width: 700px) {
-    .wrap { padding: 10px 10px 40px; }
-    .card { padding: 16px; border-radius: 14px; }
-    h1 { font-size: 1.45rem; }
-    .live-top .btn { margin-top: 0; padding: 8px 12px; font-size: .9rem; }
-    .entry { position: sticky; top: 0; z-index: 5; margin: 14px -6px 0; padding: 10px; box-shadow: 0 8px 18px rgba(0,0,0,.45); }
+    .wrap { padding: 0 10px 40px; }
+    .card { padding: 16px; border-radius: 16px; }
+    h1 { font-size: 1.6rem; }
+    .live-hero { padding-bottom: 14px; }
+    .onair { width: 100%; justify-content: center; }
+    .sec { padding-top: 18px; }
+    .entry { position: sticky; top: 0; z-index: 5; margin: 12px -6px 0; padding: 10px; background: #111827; box-shadow: 0 10px 24px rgba(0,0,0,.6); }
     .entry input[type=text] { flex: 1 1 100%; min-width: 0; font-size: 1.25rem; padding: 12px; }
     .entry .chk { flex: 1; justify-content: center; min-height: 48px; border: 1px solid var(--border); border-radius: 12px; }
     .entry .btn { flex: 1; min-height: 48px; font-size: 1rem; }
-    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .stat { text-align: center; }
+    .stats { grid-template-columns: repeat(5, 1fr); gap: 6px; }
+    .stat { text-align: center; padding: 8px 2px; font-size: .56rem; letter-spacing: .02em; overflow: hidden; }
+    .stat strong { font-size: 1.4rem; }
     .table-wrap { overflow: visible; }
     #checkins, #checkins tbody { display: block; }
     #checkins thead { display: none; }
@@ -264,17 +295,20 @@ export const LIVE_STYLES = `
 
 export function renderLivePage(siteKey: string) {
   return `
-    <div class="card">
-      <div class="live-top">
+    <div class="card live">
+      <div class="live-hero">
         <div>
-          <h1>W4TRC Live Net Log</h1>
-          <p class="muted">Keep this page open during the net. Everything saves in this browser as you go, so a reload loses nothing. Press Submit when the net is closed.</p>
+          <div class="eyebrow">Live net log</div>
+          <h1>Net control</h1>
+          <p class="muted">Keep this page open during the net. It saves in this browser as you go, so a reload loses nothing. Submit when the net is closed.</p>
         </div>
-        <a class="btn btn-ghost" href="/submit">Enter a past net instead</a>
+        <div class="onair" id="onair" role="status"><span class="dot"></span><span id="onair_label">Not started</span><span class="clock" id="onair_clock"></span></div>
       </div>
 
-      <div id="msg"></div>
+      <div id="msg" style="margin-top:14px;"></div>
 
+      <section class="sec">
+      <h2 class="sec-h"><span>1</span> The net</h2>
       <div class="grid-3">
         <div>
           <label for="net_date">Net Date *</label>
@@ -289,7 +323,10 @@ export function renderLivePage(siteKey: string) {
           <div class="timebox"><input id="end_time" type="time" /><button class="btn btn-ghost" type="button" id="end_now">End net</button></div>
         </div>
       </div>
+      </section>
 
+      <section class="sec">
+      <h2 class="sec-h"><span>2</span> Net control</h2>
       <div class="grid-2">
         <div>
           <label for="nc_call">Net Control Callsign *</label>
@@ -310,7 +347,10 @@ export function renderLivePage(siteKey: string) {
           <input id="bk_name" placeholder="Filled in from the callsign" />
         </div>
       </div>
+      </section>
 
+      <section class="sec">
+      <h2 class="sec-h"><span>3</span> Check-ins</h2>
       <form class="entry" id="entry" autocomplete="off">
         <input type="text" id="new_call" placeholder="Callsign, then Enter" aria-label="Callsign checking in" autocapitalize="characters" spellcheck="false" />
         <div class="seg" id="new_type" role="group" aria-label="What they said">
@@ -329,6 +369,10 @@ export function renderLivePage(siteKey: string) {
           <tbody></tbody>
         </table>
       </div>
+      </section>
+
+      <section class="sec">
+      <h2 class="sec-h"><span>4</span> Wrap up</h2>
 
       <label for="comments">Comments</label>
       <textarea id="comments" rows="4" placeholder="Traffic, announcements, anything notable..."></textarea>
@@ -340,7 +384,8 @@ export function renderLivePage(siteKey: string) {
         <button class="btn" type="button" id="submit">Submit net log</button>
         <button class="btn btn-ghost" type="button" id="reset">Clear and start a new net</button>
       </p>
-      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Pick In &amp; out, Comment or Announcement before pressing Check in (or tap it on the row later). Comments and announcements collect in the yellow Go back to list; tap a call there to cross it off.</p>
+      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Pick In &amp; out, Comment or Announcement before pressing Check in (or tap it on the row later). Comments and announcements collect in the Go back to list; tap a call there to cross it off.</p>
+      </section>
     </div>
     <script>${LIVE_SCRIPT}</script>
   `;
@@ -511,11 +556,11 @@ const LIVE_SCRIPT = String.raw`
       if (c.source === 'member') members++;
     });
     $('stats').innerHTML =
-      '<span class="stat"><strong>' + inCount + '</strong> checked in</span>' +
-      '<span class="stat"><strong>' + members + '</strong> members</span>' +
-      '<span class="stat"><strong>' + el + '</strong> on EchoLink</span>' +
-      '<span class="stat"><strong>' + cm + '</strong> comments</span>' +
-      '<span class="stat"><strong>' + an + '</strong> announcements</span>';
+      '<div class="stat s-in"><strong>' + inCount + '</strong>Checked in</div>' +
+      '<div class="stat"><strong>' + members + '</strong>Members</div>' +
+      '<div class="stat"><strong>' + el + '</strong>EchoLink</div>' +
+      '<div class="stat s-cm"><strong>' + cm + '</strong>Comments</div>' +
+      '<div class="stat s-an"><strong>' + an + '</strong>Announce</div>';
     // Who to go back to at the end; tap a call to cross it off
     var back = state.checkins.filter(function (c) { return c.checkin_type === 'comment' || c.checkin_type === 'announcement'; });
     $('goback').innerHTML = back.length
@@ -699,6 +744,26 @@ const LIVE_SCRIPT = String.raw`
     if (state.checkins.length && !confirm('Clear this net log without submitting it?')) return;
     state = fresh(); message('', ''); resetForm();
   });
+
+  // On-air indicator: running clock from Net Start until Net End
+  function updateOnAir() {
+    var el = $('onair'), start = toIso(state.net_date, state.start_hm), end = toIso(state.net_date, state.end_hm);
+    if (start && end && end < start) end = new Date(Date.parse(end) + 86400000).toISOString();
+    var label = 'Not started', clock = '', cls = 'onair';
+    if (start && !end) {
+      var secs = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 1000));
+      var h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60, sec = secs % 60;
+      clock = (h ? h + ':' : '') + String(m).padStart(h ? 2 : 1, '0') + ':' + String(sec).padStart(2, '0');
+      label = 'On air'; cls = 'onair live';
+    } else if (start && end) {
+      label = 'Net closed'; clock = Math.round((Date.parse(end) - Date.parse(start)) / 60000) + ' min'; cls = 'onair closed';
+    }
+    el.className = cls;
+    $('onair_label').textContent = label;
+    $('onair_clock').textContent = clock;
+  }
+  setInterval(updateOnAir, 1000);
+  updateOnAir();
 
   render();
   if (state.checkins.length) message('ok', 'Picked up where you left off: ' + state.checkins.length + ' check-ins from this browser.');

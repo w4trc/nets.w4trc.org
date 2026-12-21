@@ -1,6 +1,7 @@
 // src/worker.ts
 
 import * as Sentry from "@sentry/cloudflare";
+import { LOGO_PNG_BASE64 } from "./logo";
 import {
   CHECKIN_TYPE_LABEL, LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
 } from "./live";
@@ -30,54 +31,112 @@ const HTML = (body: string) => `<!doctype html>
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="theme-color" content="#070b14"/>
 <title>W4TRC Net Logging</title>
+<link rel="icon" type="image/png" href="/logo.png"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&family=Space+Grotesk:wght@500;600;700&display=swap"/>
 <style>
+  /* Colors and type follow the w4trc.org design system: dark calm surfaces,
+     warm amber accent, brand blue for depth. */
   :root {
-    --bg: #0b0f19; --panel: #101724; --panel-2:#0e1424;
-    --border: #1f2847; --text:#eef2ff; --muted:#9fb0ff;
-    --accent:#263462; --accent-b:#3f4d7f; --ok:#0f2d1a; --okb:#1d5d36; --err:#2d0f14; --errb:#5d1d27;
+    --bg: #070b14; --panel: #0d1321; --panel-2: #0a101c;
+    --border: rgba(255,255,255,.08); --border-strong: rgba(255,255,255,.16);
+    --text: #e7e9ef; --muted: #a3abba; --faint: #6f7889;
+    --amber: #f5a524; --amber-soft: #fbbf4d; --on-amber: #1a1204;
+    --brand: #3b82f6; --brand-deep: #1d4ed8;
+    --accent: var(--amber); --accent-b: var(--amber-soft);
+    --ok: #0f2d1a; --okb: #1d5d36; --err: #2d0f14; --errb: #5d1d27;
+    --display: "Space Grotesk", Inter, ui-sans-serif, system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color-scheme: dark;
   }
   * { box-sizing: border-box; }
-  html, body { height: 100%; }
-  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; background: var(--bg); color: var(--text); }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 24px 64px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 18px; padding: 22px; box-shadow: 0 12px 34px rgba(0,0,0,.28); }
-  h1 { font-size: 1.9rem; margin: 0 0 6px; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+    color: var(--text); background-color: var(--bg);
+    background-image:
+      radial-gradient(60rem 40rem at 85% -10%, rgba(59,130,246,.16), transparent 60%),
+      radial-gradient(50rem 35rem at -10% 30%, rgba(59,130,246,.08), transparent 60%),
+      radial-gradient(40rem 30rem at 100% 80%, rgba(245,165,36,.07), transparent 60%);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px 64px; }
+
+  /* Site header: club logo and the nets pages */
+  .site-head { display:flex; align-items:center; justify-content:space-between; gap:14px; padding: 18px 0 20px; flex-wrap: wrap; }
+  .brand { display:flex; align-items:center; gap:12px; color: var(--text); text-decoration:none; }
+  .brand img { width: 46px; height: 46px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(245,165,36,.25), 0 8px 24px rgba(0,0,0,.5); background:#fff; }
+  .brand b { display:block; font-family: var(--display); font-size: 1.15rem; letter-spacing: .01em; }
+  .brand small { display:block; color: var(--faint); font-size: .78rem; letter-spacing: .14em; text-transform: uppercase; }
+  .site-nav { display:flex; gap:4px; flex-wrap: wrap; }
+  .site-nav a { color: var(--muted); text-decoration:none; font-weight:600; font-size:.92rem; padding: 8px 12px; border-radius: 999px; }
+  .site-nav a:hover { color: var(--text); background: rgba(255,255,255,.05); }
+  .site-nav a.on { color: var(--on-amber); background: var(--amber); }
+
+  .card {
+    background: linear-gradient(180deg, rgba(255,255,255,.035), rgba(255,255,255,.015)), var(--panel);
+    border: 1px solid var(--border); border-radius: 20px; padding: 24px;
+    box-shadow: 0 1px 0 rgba(255,255,255,.05) inset, 0 24px 48px -16px rgba(0,0,0,.7);
+  }
+  h1, h2 { font-family: var(--display); letter-spacing: -.01em; }
+  h1 { font-size: 2rem; margin: 0 0 6px; }
   h2 { margin: 0 0 12px; }
   p.muted { color: var(--muted); margin: 0 0 16px; }
-  label { display:block; font-weight:600; margin: 12px 0 6px; }
+  label { display:block; font-weight:600; margin: 12px 0 6px; color: #d4d8e2; }
   input, textarea {
-    width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border);
-    background: var(--panel-2); color: var(--text); outline: none;
+    width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--border-strong);
+    background: rgba(5,8,15,.6); color: var(--text); outline: none; font-family: inherit;
+    transition: border-color .15s, box-shadow .15s;
   }
-  input[type="date"], input[type="number"] { padding: 10px 12px; }
+  input:focus, textarea:focus { border-color: var(--amber); box-shadow: 0 0 0 3px rgba(245,165,36,.18); }
+  input::placeholder, textarea::placeholder { color: var(--faint); }
+  input[type="date"], input[type="number"], input[type="time"] { padding: 10px 12px; }
   textarea { resize: vertical; }
-  .grid-2 {
-    display: grid; gap: 14px;
-    grid-template-columns: 1fr;
-  }
-  @media (min-width: 900px) {
-    .grid-2 { grid-template-columns: 1fr 1fr; }
-  }
+  .grid-2 { display: grid; gap: 14px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
   .btn {
-    display: inline-block; padding: 11px 16px; border-radius: 12px; border: 1px solid var(--accent-b);
-    background: var(--accent); color: #fff; font-weight: 700; cursor: pointer; margin-top: 14px; text-decoration:none;
+    display: inline-block; padding: 11px 18px; border-radius: 12px; border: 1px solid var(--amber-soft);
+    background: linear-gradient(180deg, var(--amber-soft), var(--amber)); color: var(--on-amber);
+    font-weight: 700; font-family: inherit; font-size: .95rem; cursor: pointer; margin-top: 14px; text-decoration:none;
+    box-shadow: 0 6px 18px -6px rgba(245,165,36,.55);
   }
-  .btn-ghost { background: transparent; border-color: var(--border); }
+  .btn:hover { filter: brightness(1.06); }
+  .btn:disabled { opacity: .6; cursor: default; }
+  .btn-ghost { background: transparent; color: var(--text); border-color: var(--border-strong); box-shadow: none; }
+  .btn-ghost:hover { background: rgba(255,255,255,.05); }
   table { width:100%; border-collapse: collapse; margin-top: 12px; }
   th, td { padding: 10px 8px; border-bottom: 1px solid var(--border); text-align:left; }
-  th { color: var(--muted); }
-  .ok { background: var(--ok); border:1px solid var(--okb); padding:10px 12px; border-radius: 10px; margin-bottom:12px; }
-  .err { background: var(--err); border:1px solid var(--errb); padding:10px 12px; border-radius: 10px; margin-bottom:12px; }
-  a { color: #b0c4ff; }
+  th { color: var(--faint); font-size: .76rem; text-transform: uppercase; letter-spacing: .12em; font-weight: 600; }
+  .ok { background: var(--ok); border:1px solid var(--okb); padding:10px 12px; border-radius: 12px; margin-bottom:12px; }
+  .err { background: var(--err); border:1px solid var(--errb); padding:10px 12px; border-radius: 12px; margin-bottom:12px; }
+  a { color: var(--amber-soft); }
   .spacer { height: 6px; }
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; }
+  .mono { font-family: var(--mono); white-space: pre-wrap; }
   .row { display:flex; gap:10px; flex-wrap: wrap; margin-top: 8px; }
+  @media (max-width: 700px) {
+    .site-head { padding: 12px 0 14px; }
+    .brand img { width: 38px; height: 38px; }
+    .site-nav { width: 100%; }
+    .site-nav a { padding: 6px 10px; font-size: .85rem; }
+  }
 ${LIVE_STYLES}
 </style>
 </head>
 <body>
-  <div class="wrap">${body}</div>
+  <div class="wrap">
+    <header class="site-head">
+      <a class="brand" href="https://w4trc.org/nets"><img src="/logo.png" alt="" width="46" height="46"/><span><b>W4TRC Nets</b><small>Kingsport Amateur Radio Club</small></span></a>
+      <nav class="site-nav" aria-label="Nets pages">
+        <a href="/live">Live log</a><a href="/submit">Past net</a><a href="/view">History</a><a href="/signup">Sign up</a>
+      </nav>
+    </header>
+    ${body}
+  </div>
+  <script>(function(){var p=location.pathname;document.querySelectorAll('.site-nav a').forEach(function(a){if(a.getAttribute('href')===p)a.classList.add('on');});})();</script>
 </body>
 </html>`;
 
@@ -1214,6 +1273,11 @@ export default Sentry.withSentry(
         if (pathname === "/submit" && request.method === "GET") return handleSubmitGET(env);
         if (pathname === "/submit" && request.method === "POST") return handleSubmitPOST(request, env);
 
+        if (pathname === "/logo.png" && request.method === "GET") {
+          return new Response(Uint8Array.from(atob(LOGO_PNG_BASE64), (c) => c.charCodeAt(0)), {
+            headers: { "content-type": "image/png", "cache-control": "public, max-age=86400" },
+          });
+        }
         if (pathname === "/live" && request.method === "GET") return handleLiveGET(env);
         if (pathname === "/live/submit" && request.method === "POST") return handleLiveSubmitPOST(request, env);
         if (pathname === "/api/live/defaults" && request.method === "GET") return handleLiveDefaults(request, env);

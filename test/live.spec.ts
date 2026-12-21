@@ -198,9 +198,19 @@ describe('pages', () => {
 		const res = await call('/live');
 		expect(res.status).toBe(200);
 		const html = await res.text();
-		expect(html).toContain('W4TRC Live Net Log');
+		expect(html).toContain('Live net log');
+		expect(html).toContain('id="onair"');
+		expect(html).toContain('src="/logo.png"');
 		expect(html).toContain('id="new_call"');
 		expect(html).toContain('EchoLink');
+	});
+
+	it('serves the club logo', async () => {
+		const res = await call('/logo.png');
+		expect(res.status).toBe(200);
+		expect(res.headers.get('content-type')).toBe('image/png');
+		const bytes = new Uint8Array(await res.arrayBuffer());
+		expect([...bytes.slice(1, 4)].map((b) => String.fromCharCode(b)).join('')).toBe('PNG');
 	});
 
 	it('links to the live logger from /submit', async () => {
