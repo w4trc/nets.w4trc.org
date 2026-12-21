@@ -21,6 +21,13 @@
 			"database_id": "f24a2ef6-a6d7-4042-92fe-1649fb093dd0"
 		}
 	],
+	// The net on the air, for listeners on /watch (src/livenet.ts). SQLite-backed, so it runs on the free plan.
+	"durable_objects": {
+		"bindings": [{ "name": "LIVE_NET", "class_name": "LiveNet" }]
+	},
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["LiveNet"] }
+	],
 	// Environment vars (non-secret)
 	"vars": {
 		"DISTRO": "netcontrol@w4trc.org",

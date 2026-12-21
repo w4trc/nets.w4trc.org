@@ -34,6 +34,12 @@ npm run cf-typegen
 
 ---
 
+## Listen live (/watch)
+
+Net control's `/live` page sends the log to `/api/live/push` as it changes. A Durable Object (`LiveNet`, `src/livenet.ts`, SQLite-backed so it runs on the free plan) keeps the net on the air and passes each change to listeners on `/watch` over a WebSocket (hibernation API). `/api/live/now` returns the same thing as JSON. The first push of a net takes the Turnstile check and gets a key; later pushes need it. Listeners see names, callsigns and what each caller said, never notes or comments. Submit still saves to D1 as before and marks the listen page closed. The page goes back to "no net" 6 hours after the last change.
+
+---
+
 ## Secrets (set via Wrangler)
 
 These must be added as secrets — never put them in `wrangler.jsonc`.
