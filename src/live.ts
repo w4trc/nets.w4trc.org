@@ -1,0 +1,591 @@
+// src/live.ts
+//
+// Live check-in logger: net control keeps this page open during the net.
+//   GET  /live                 the logger page (state autosaves in the browser)
+//   GET  /api/callsign?calls=  name lookups for up to 10 callsigns (see lookup.ts)
+//   GET  /api/live/defaults    who is signed up as net control / backup for a date
+//   POST /live/submit          saves the net to `nets` and each check-in to `net_checkins`
+
+import { lookupCallsigns, normalizeLookupCallsign, tidyName, type LookupEnv } from "./lookup";
+
+export type LiveCheckin = {
+  callsign: string;
+  name: string | null;
+  source: string;
+  is_member: boolean;
+  echolink: boolean;
+  in_at: string | null;
+  out_at: string | null;
+  notes: string | null;
+};
+
+export type LiveSubmission = {
+  uid: string;
+  net_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  net_control_callsign: string;
+  net_control_name: string;
+  backup_control_callsign: string | null;
+  backup_control_name: string | null;
+  comments: string;
+  checkins: LiveCheckin[];
+};
+
+const SOURCES = ["member", "local_ham", "hamdb", "qrz", "callook", "manual", "not_found"];
+export const MAX_CHECKINS = 300;
+
+function str(v: unknown, max = 200): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().replace(/\s+/g, " ");
+  return s ? s.slice(0, max) : null;
+}
+
+function isoOrNull(v: unknown): string | null {
+  if (typeof v !== "string" || !v.trim()) return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
+/** Validate and normalize the JSON body from the live page. Returns an error message or the submission. */
+export function parseLiveSubmission(body: any): { error: string } | { value: LiveSubmission } {
+  if (!body || typeof body !== "object") return { error: "Invalid request" };
+
+  const uid = str(body.uid, 64);
+  if (!uid || !/^[A-Za-z0-9-]{8,64}$/.test(uid)) return { error: "Missing submission id; reload the page" };
+
+  const net_date = str(body.net_date, 10);
+  if (!net_date || !/^\d{4}-\d{2}-\d{2}$/.test(net_date)) return { error: "Net date is required" };
+
+  const ncCall = normalizeLookupCallsign(str(body.net_control_callsign) ?? "");
+  const ncName = str(body.net_control_name);
+  if (!ncCall) return { error: "Net control callsign is required" };
+  if (!ncName) return { error: "Net control name is required" };
+
+  const bkRaw = str(body.backup_control_callsign);
+  const bkCall = bkRaw ? normalizeLookupCallsign(bkRaw) : null;
+  if (bkRaw && !bkCall) return { error: "Backup net control callsign is not valid" };
+
+  const start_time = isoOrNull(body.start_time);
+  const end_time = isoOrNull(body.end_time);
+  if (start_time && end_time && end_time < start_time) return { error: "Net end time is before the start time" };
+
+  const rawList = Array.isArray(body.checkins) ? body.checkins : [];
+  if (rawList.length > MAX_CHECKINS) return { error: `Too many check-ins (limit ${MAX_CHECKINS})` };
+
+  const seen = new Set<string>();
+  const checkins: LiveCheckin[] = [];
+  for (const c of rawList) {
+    const callsign = normalizeLookupCallsign(str(c?.callsign) ?? "");
+    if (!callsign || seen.has(callsign)) continue;
+    seen.add(callsign);
+    const source = SOURCES.includes(c?.source) ? c.source : "manual";
+    checkins.push({
+      callsign,
+      name: tidyName(str(c?.name)),
+      source,
+      is_member: source === "member" && !!c?.is_member,
+      echolink: !!c?.echolink,
+      in_at: isoOrNull(c?.in_at),
+      out_at: isoOrNull(c?.out_at),
+      notes: str(c?.notes, 500),
+    });
+  }
+
+  return {
+    value: {
+      uid,
+      net_date,
+      start_time,
+      end_time,
+      net_control_callsign: ncCall,
+      net_control_name: ncName,
+      backup_control_callsign: bkCall,
+      backup_control_name: bkCall ? str(body.backup_control_name) : null,
+      comments: typeof body.comments === "string" ? body.comments.trim().slice(0, 5000) : "",
+      checkins,
+    },
+  };
+}
+
+/** The plain-text list kept in nets.check_ins_list, so /view, the email and /api/nets keep working. */
+export function checkinsListText(checkins: LiveCheckin[]) {
+  return checkins
+    .filter((c) => c.in_at)
+    .map((c) => {
+      const tags = [c.echolink ? "EchoLink" : "", c.out_at ? "out early" : ""].filter(Boolean);
+      return [c.callsign, c.name ?? "", tags.length ? `(${tags.join(", ")})` : ""].filter(Boolean).join(" ");
+    })
+    .join("\n");
+}
+
+/** Insert the net and its check-ins in one transaction. Returns the nets row id and whether it already existed. */
+export async function saveLiveNet(db: D1Database, s: LiveSubmission) {
+  const existing = await db.prepare(`SELECT id FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<{ id: number }>();
+  if (existing) return { id: existing.id, duplicate: true };
+
+  const checkedIn = s.checkins.filter((c) => c.in_at);
+  const statements = [
+    db.prepare(
+      `INSERT INTO nets (net_date, net_control_callsign, net_control_name, check_ins_count, check_ins_list, comments,
+                         start_time, end_time, backup_control_callsign, backup_control_name, submission_uid)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+    ).bind(
+      s.net_date, s.net_control_callsign, s.net_control_name, checkedIn.length, checkinsListText(s.checkins), s.comments,
+      s.start_time, s.end_time, s.backup_control_callsign, s.backup_control_name, s.uid
+    ),
+    ...s.checkins.map((c, i) => db.prepare(
+      `INSERT INTO net_checkins (net_id, position, callsign, name, lookup_source, is_member, via_echolink,
+                                 checked_in_at, checked_out_at, notes)
+       VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+    ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at, c.notes)),
+  ];
+  await db.batch(statements);
+
+  const row = await db.prepare(`SELECT id FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<{ id: number }>();
+  return { id: row?.id ?? null, duplicate: false };
+}
+
+export async function handleCallsignLookup(request: Request, env: LookupEnv) {
+  const url = new URL(request.url);
+  const calls = (url.searchParams.get("calls") ?? "").split(/[\s,;]+/).filter(Boolean);
+  const results = await lookupCallsigns(env, calls);
+  return new Response(JSON.stringify({ results }), {
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+export function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+/* ---------- page ---------- */
+
+export const LIVE_STYLES = `
+  .live-top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
+  .grid-3 { display:grid; gap:14px; grid-template-columns: 1fr; }
+  @media (min-width: 900px) { .grid-3 { grid-template-columns: 1fr 1fr 1fr; } }
+  .timebox { display:flex; gap:8px; align-items:center; }
+  .timebox input { flex:1; }
+  .timebox .btn, .entry .btn { margin-top:0; white-space:nowrap; }
+  .entry { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:18px; padding:14px; border:1px solid var(--accent-b); border-radius:14px; background:var(--panel-2); }
+  .entry input[type=text] { flex:1; min-width:180px; font-size:1.35rem; text-transform:uppercase; letter-spacing:.04em; }
+  .chk { display:inline-flex; align-items:center; gap:6px; font-weight:600; margin:0; white-space:nowrap; }
+  .chk input { width:auto; transform:scale(1.25); }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; margin-top:14px; }
+  .stat { background:var(--panel-2); border:1px solid var(--border); border-radius:10px; padding:6px 10px; color:var(--muted); }
+  .stat strong { color:var(--text); }
+  #checkins td { vertical-align:middle; }
+  #checkins input.name, #checkins input.note { padding:6px 8px; border-radius:8px; }
+  #checkins tr.out td { opacity:.55; }
+  #checkins tr.flash { outline:2px solid #ffd166; }
+  .call { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-weight:700; font-size:1.05rem; }
+  .badge { display:inline-block; font-size:.75rem; padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--muted); white-space:nowrap; }
+  .badge.member { background:#123a24; border-color:#1d5d36; color:#bff3cf; }
+  .badge.local_ham { background:#1d2a4d; border-color:#3f4d7f; color:#cdd8ff; }
+  .badge.not_found { background:#3a2412; border-color:#7a4a1d; color:#ffd9b0; }
+  .t { color:var(--muted); font-size:.8rem; display:block; }
+  .x { background:transparent; border:1px solid var(--border); color:var(--muted); border-radius:8px; padding:4px 9px; cursor:pointer; }
+  #msg:empty { display:none; }
+  .table-wrap { overflow-x:auto; }
+`;
+
+export function renderLivePage(siteKey: string) {
+  return `
+    <div class="card">
+      <div class="live-top">
+        <div>
+          <h1>W4TRC Live Net Log</h1>
+          <p class="muted">Keep this page open during the net. Everything saves in this browser as you go, so a reload loses nothing. Press Submit when the net is closed.</p>
+        </div>
+        <a class="btn btn-ghost" href="/submit">Enter a past net instead</a>
+      </div>
+
+      <div id="msg"></div>
+
+      <div class="grid-3">
+        <div>
+          <label for="net_date">Net Date *</label>
+          <input id="net_date" type="date" required />
+        </div>
+        <div>
+          <label for="start_time">Net Start</label>
+          <div class="timebox"><input id="start_time" type="time" /><button class="btn" type="button" id="start_now">Start net</button></div>
+        </div>
+        <div>
+          <label for="end_time">Net End</label>
+          <div class="timebox"><input id="end_time" type="time" /><button class="btn btn-ghost" type="button" id="end_now">End net</button></div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div>
+          <label for="nc_call">Net Control Callsign *</label>
+          <input id="nc_call" class="lookup-call" data-name="nc_name" placeholder="e.g., W4TRC" autocomplete="off" />
+          <span class="t" id="nc_call_src"></span>
+        </div>
+        <div>
+          <label for="nc_name">Net Control Name *</label>
+          <input id="nc_name" placeholder="Filled in from the callsign" />
+        </div>
+        <div>
+          <label for="bk_call">Backup Net Control Callsign</label>
+          <input id="bk_call" class="lookup-call" data-name="bk_name" placeholder="optional" autocomplete="off" />
+          <span class="t" id="bk_call_src"></span>
+        </div>
+        <div>
+          <label for="bk_name">Backup Net Control Name</label>
+          <input id="bk_name" placeholder="Filled in from the callsign" />
+        </div>
+      </div>
+
+      <form class="entry" id="entry" autocomplete="off">
+        <input type="text" id="new_call" placeholder="Callsign, then Enter" aria-label="Callsign checking in" autocapitalize="characters" spellcheck="false" />
+        <label class="chk"><input type="checkbox" id="new_echolink" /> EchoLink</label>
+        <button class="btn" type="submit">Check in</button>
+      </form>
+
+      <div class="stats" id="stats"></div>
+
+      <div class="table-wrap">
+        <table id="checkins">
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Notes</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+
+      <label for="comments">Comments</label>
+      <textarea id="comments" rows="4" placeholder="Traffic, announcements, anything notable..."></textarea>
+
+      <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
+      <div class="cf-turnstile" data-sitekey="${siteKey.replace(/[^A-Za-z0-9_-]/g, "")}" data-theme="dark" style="margin-top:14px;"></div>
+
+      <p class="row">
+        <button class="btn" type="button" id="submit">Submit net log</button>
+        <button class="btn btn-ghost" type="button" id="reset">Clear and start a new net</button>
+      </p>
+      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Unchecking In keeps a callsign on the list without counting it.</p>
+    </div>
+    <script>${LIVE_SCRIPT}</script>
+  `;
+}
+
+// Client script. Kept free of backticks and template placeholders because it sits inside a template literal.
+const LIVE_SCRIPT = String.raw`
+(function () {
+  var KEY = 'w4trc-live-net-v1';
+  var $ = function (id) { return document.getElementById(id); };
+  var SOURCE_LABEL = { member: 'Member', local_ham: 'Local ham', hamdb: 'HamDB', qrz: 'QRZ', callook: 'FCC (callook)', manual: 'Typed in', not_found: 'Not found', pending: 'Looking up...' };
+
+  function today() {
+    var d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function nowHM() {
+    var d = new Date();
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  function fmtTime(iso) {
+    if (!iso) return '';
+    return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  function toIso(date, hm) {
+    if (!date || !hm) return null;
+    var d = new Date(date + 'T' + hm);
+    return isNaN(d.getTime()) ? null : d.toISOString();
+  }
+  function uid() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  }
+  function normCall(raw) {
+    var parts = String(raw || '').toUpperCase().trim().split('/');
+    var base = parts.reduce(function (a, b) { return b.length > a.length ? b : a; }, '');
+    var call = base.replace(/[^A-Z0-9]/g, '');
+    if (call.length < 3 || call.length > 7 || !/\d/.test(call) || !/[A-Z]/.test(call)) return null;
+    return call;
+  }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]; });
+  }
+
+  var state = load() || fresh();
+  function fresh() {
+    return { uid: uid(), net_date: today(), start_hm: '', end_hm: '', nc_call: '', nc_name: '', nc_src: '', bk_call: '', bk_name: '', bk_src: '', comments: '', checkins: [] };
+  }
+  function load() {
+    try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); return s && s.uid ? s : null; } catch (e) { return null; }
+  }
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  function message(kind, html) {
+    $('msg').innerHTML = html ? '<div class="' + kind + '">' + html + '</div>' : '';
+  }
+
+  /* ---- lookups ---- */
+  function lookup(calls) {
+    return fetch('/api/callsign?calls=' + encodeURIComponent(calls.join(',')))
+      .then(function (r) { return r.ok ? r.json() : { results: [] }; })
+      .then(function (d) { return d.results || []; })
+      .catch(function () { return []; });
+  }
+
+  function lookupOperator(field) {
+    var call = normCall($(field + '_call').value);
+    var nameEl = $(field + '_name');
+    state[field + '_call'] = call || $(field + '_call').value.trim().toUpperCase();
+    $(field + '_call').value = state[field + '_call'];
+    save();
+    if (!call) { $(field + '_call_src').textContent = ''; return; }
+    $(field + '_call_src').textContent = 'Looking up...';
+    lookup([call]).then(function (res) {
+      var r = res[0];
+      if (!r || $(field + '_call').value !== call) return;
+      state[field + '_src'] = r.source;
+      $(field + '_call_src').textContent = SOURCE_LABEL[r.source] || '';
+      if (r.name && !nameEl.value.trim()) { nameEl.value = r.name; state[field + '_name'] = r.name; }
+      save();
+    });
+  }
+
+  /* ---- check-ins ---- */
+  function findRow(call) {
+    for (var i = 0; i < state.checkins.length; i++) if (state.checkins[i].callsign === call) return i;
+    return -1;
+  }
+
+  function addCheckin(raw, echolink) {
+    var call = normCall(raw);
+    if (!call) { message('err', '<strong>' + esc(raw) + '</strong> does not look like a callsign.'); return false; }
+    var i = findRow(call);
+    if (i >= 0) {
+      var c = state.checkins[i];
+      if (c.out_at || !c.in_at) { c.out_at = null; c.in_at = c.in_at || new Date().toISOString(); message('ok', esc(call) + ' is back in.'); }
+      else message('ok', esc(call) + ' is already checked in (#' + (i + 1) + ').');
+      save(); render(); flash(call);
+      return true;
+    }
+    message('', '');
+    var row = { callsign: call, name: '', source: 'pending', is_member: false, echolink: !!echolink, in_at: new Date().toISOString(), out_at: null, notes: '' };
+    state.checkins.push(row);
+    save(); render();
+    lookup([call]).then(function (res) {
+      var r = res[0];
+      var idx = findRow(call);
+      if (idx < 0) return;
+      var c = state.checkins[idx];
+      if (r) {
+        c.source = r.source; c.is_member = !!r.is_member;
+        if (r.name && !c.name) c.name = r.name;
+      } else if (c.source === 'pending') {
+        c.source = 'not_found';
+      }
+      save(); render();
+    });
+    return true;
+  }
+
+  function flash(call) {
+    var tr = document.querySelector('tr[data-call="' + call + '"]');
+    if (!tr) return;
+    tr.classList.add('flash');
+    tr.scrollIntoView({ block: 'nearest' });
+    setTimeout(function () { tr.classList.remove('flash'); }, 1600);
+  }
+
+  function render() {
+    var tbody = $('checkins').querySelector('tbody');
+    if (!state.checkins.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
+    } else {
+      tbody.innerHTML = state.checkins.map(function (c, i) {
+        var src = c.source || 'not_found';
+        return '<tr data-call="' + esc(c.callsign) + '"' + (c.out_at ? ' class="out"' : '') + '>' +
+          '<td>' + (i + 1) + '</td>' +
+          '<td class="call">' + esc(c.callsign) + '</td>' +
+          '<td><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" /></td>' +
+          '<td><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
+          '<td><label class="chk"><input type="checkbox" data-act="echolink" data-i="' + i + '"' + (c.echolink ? ' checked' : '') + ' /></label></td>' +
+          '<td><label class="chk"><input type="checkbox" data-act="in" data-i="' + i + '"' + (c.in_at ? ' checked' : '') + ' /></label><span class="t">' + esc(fmtTime(c.in_at)) + '</span></td>' +
+          '<td><label class="chk"><input type="checkbox" data-act="out" data-i="' + i + '"' + (c.out_at ? ' checked' : '') + ' /></label><span class="t">' + esc(fmtTime(c.out_at)) + '</span></td>' +
+          '<td><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Traffic, comments" /></td>' +
+          '<td><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove">&times;</button></td>' +
+        '</tr>';
+      }).join('');
+    }
+    renderStats();
+  }
+
+  function renderStats() {
+    var inCount = 0, out = 0, el = 0, members = 0;
+    state.checkins.forEach(function (c) {
+      if (!c.in_at) return;
+      inCount++;
+      if (c.out_at) out++;
+      if (c.echolink) el++;
+      if (c.source === 'member') members++;
+    });
+    $('stats').innerHTML =
+      '<span class="stat"><strong>' + inCount + '</strong> checked in</span>' +
+      '<span class="stat"><strong>' + members + '</strong> members</span>' +
+      '<span class="stat"><strong>' + el + '</strong> on EchoLink</span>' +
+      '<span class="stat"><strong>' + out + '</strong> checked out early</span>';
+  }
+
+  $('checkins').addEventListener('change', function (e) {
+    var t = e.target, i = Number(t.getAttribute('data-i'));
+    var c = state.checkins[i];
+    if (!c) return;
+    var act = t.getAttribute('data-act');
+    if (act === 'echolink') c.echolink = t.checked;
+    else if (act === 'in') { c.in_at = t.checked ? (c.in_at || new Date().toISOString()) : null; if (!t.checked) c.out_at = null; }
+    else if (act === 'out') { c.out_at = t.checked ? new Date().toISOString() : null; if (t.checked && !c.in_at) c.in_at = c.out_at; }
+    else return;
+    save(); render();
+  });
+  $('checkins').addEventListener('input', function (e) {
+    var t = e.target, i = Number(t.getAttribute('data-i'));
+    var c = state.checkins[i];
+    if (!c) return;
+    if (t.classList.contains('name')) {
+      c.name = t.value;
+      if (c.source === 'not_found' || c.source === 'pending') c.source = t.value.trim() ? 'manual' : c.source;
+    } else if (t.classList.contains('note')) c.notes = t.value;
+    save(); renderStats();
+  });
+  $('checkins').addEventListener('click', function (e) {
+    var t = e.target;
+    if (t.getAttribute('data-act') !== 'remove') return;
+    var c = state.checkins[Number(t.getAttribute('data-i'))];
+    if (!c) return;
+    state.checkins.splice(Number(t.getAttribute('data-i')), 1);
+    save(); render();
+    message('ok', 'Removed ' + esc(c.callsign) + '.');
+  });
+
+  $('entry').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('new_call').value.trim();
+    if (!v) return;
+    // Several calls at once ("K4ABC KN4XYZ") are fine too
+    var calls = v.split(/[\s,;]+/).filter(Boolean);
+    var ok = true;
+    calls.forEach(function (c) { ok = addCheckin(c, $('new_echolink').checked) && ok; });
+    if (ok) { $('new_call').value = ''; $('new_echolink').checked = false; }
+    $('new_call').focus();
+  });
+
+  /* ---- header fields ---- */
+  function bindField(id, key) {
+    $(id).value = state[key] || '';
+    $(id).addEventListener('input', function () { state[key] = $(id).value; save(); });
+  }
+  bindField('net_date', 'net_date');
+  bindField('start_time', 'start_hm');
+  bindField('end_time', 'end_hm');
+  bindField('nc_name', 'nc_name');
+  bindField('bk_name', 'bk_name');
+  bindField('comments', 'comments');
+  $('nc_call').value = state.nc_call || '';
+  $('bk_call').value = state.bk_call || '';
+  $('nc_call_src').textContent = SOURCE_LABEL[state.nc_src] || '';
+  $('bk_call_src').textContent = SOURCE_LABEL[state.bk_src] || '';
+  $('nc_call').addEventListener('change', function () { lookupOperator('nc'); });
+  $('bk_call').addEventListener('change', function () { lookupOperator('bk'); });
+
+  $('start_now').addEventListener('click', function () {
+    state.start_hm = nowHM(); $('start_time').value = state.start_hm; save();
+    $('new_call').focus();
+  });
+  $('end_now').addEventListener('click', function () {
+    state.end_hm = nowHM(); $('end_time').value = state.end_hm; save();
+  });
+
+  // Fill net control and backup from the signup schedule when this net has none yet
+  if (!state.nc_call && !state.bk_call) {
+    fetch('/api/live/defaults?date=' + encodeURIComponent(state.net_date))
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || state.nc_call || state.bk_call) return;
+        if (d.primary) { $('nc_call').value = d.primary.callsign; if (!state.nc_name) { state.nc_name = d.primary.name; $('nc_name').value = d.primary.name; } lookupOperator('nc'); }
+        if (d.backup) { $('bk_call').value = d.backup.callsign; if (!state.bk_name) { state.bk_name = d.backup.name; $('bk_name').value = d.backup.name; } lookupOperator('bk'); }
+      })
+      .catch(function () {});
+  }
+
+  /* ---- submit ---- */
+  var submitting = false;
+  $('submit').addEventListener('click', function () {
+    if (submitting) return;
+    state.nc_call = normCall($('nc_call').value) || '';
+    state.bk_call = $('bk_call').value.trim() ? (normCall($('bk_call').value) || $('bk_call').value.trim()) : '';
+    save();
+    if (!state.nc_call || !state.nc_name.trim()) { message('err', '<strong>Net control callsign and name are required.</strong>'); $('nc_call').focus(); return; }
+    if (state.checkins.some(function (c) { return c.source === 'pending'; })) { message('err', 'Still looking up a callsign. Try again in a moment.'); return; }
+    if (!state.end_hm) { state.end_hm = nowHM(); $('end_time').value = state.end_hm; save(); }
+
+    // A net that runs past midnight ends on the next day
+    function endIso() {
+      var start = toIso(state.net_date, state.start_hm), end = toIso(state.net_date, state.end_hm);
+      if (start && end && end < start) end = new Date(Date.parse(end) + 86400000).toISOString();
+      return end;
+    }
+    var tokenEl = document.querySelector('[name="cf-turnstile-response"]');
+    var payload = {
+      uid: state.uid,
+      net_date: state.net_date,
+      start_time: toIso(state.net_date, state.start_hm),
+      end_time: endIso(),
+      net_control_callsign: state.nc_call,
+      net_control_name: state.nc_name,
+      backup_control_callsign: state.bk_call || null,
+      backup_control_name: state.bk_name || null,
+      comments: state.comments || '',
+      checkins: state.checkins.map(function (c) {
+        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: c.out_at, notes: c.notes };
+      }),
+      turnstile: tokenEl ? tokenEl.value : null
+    };
+    submitting = true;
+    $('submit').disabled = true;
+    $('submit').textContent = 'Saving...';
+    fetch('/live/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Server error (' + r.status + ')' }; }); })
+      .then(function (d) {
+        if (!d.ok) throw new Error(d.error || 'Could not save');
+        localStorage.removeItem(KEY);
+        var kept = state;
+        state = fresh();
+        message('ok', '<strong>Saved!</strong> ' + d.check_ins_count + ' check-ins for ' + esc(kept.net_date) + ' are in the net log. <a href="/view">View history</a>' + (d.id ? ' &middot; <a href="/net/' + d.id + '">This net</a>' : '') + '. The form is clear for the next net.');
+        resetForm();
+      })
+      .catch(function (err) {
+        message('err', '<strong>Not saved.</strong> ' + esc(err.message) + '. Your log is still here; try Submit again.');
+        if (window.turnstile) try { turnstile.reset(); } catch (e) {}
+      })
+      .then(function () { submitting = false; $('submit').disabled = false; $('submit').textContent = 'Submit net log'; });
+  });
+
+  function resetForm() {
+    ['net_date', 'start_time', 'end_time', 'nc_call', 'nc_name', 'bk_call', 'bk_name', 'comments'].forEach(function (id) { $(id).value = ''; });
+    $('net_date').value = state.net_date;
+    $('nc_call_src').textContent = ''; $('bk_call_src').textContent = '';
+    save(); render();
+    window.scrollTo(0, 0);
+  }
+
+  $('reset').addEventListener('click', function () {
+    if (state.checkins.length && !confirm('Clear this net log without submitting it?')) return;
+    state = fresh(); message('', ''); resetForm();
+  });
+
+  render();
+  if (state.checkins.length) message('ok', 'Picked up where you left off: ' + state.checkins.length + ' check-ins from this browser.');
+  $('new_call').focus();
+})();
+`;

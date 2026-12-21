@@ -44,6 +44,9 @@ wrangler secret put RESEND_API_KEY          # Resend API key for outbound email
 wrangler secret put TURNSTILE_SECRET_KEY    # Cloudflare Turnstile private key
 wrangler secret put SIGNUP_NOTIFY_TOKEN     # shared secret for /signup/notify/upcoming
 wrangler secret put SENTRY_DSN              # Sentry DSN (optional)
+wrangler secret put NETS_LOOKUP_TOKEN       # /live callsign lookups against members.w4trc.org (same value as on that worker)
+wrangler secret put QRZ_USERNAME            # optional: QRZ XML lookups (needs a QRZ XML subscription)
+wrangler secret put QRZ_PASSWORD            # optional
 ```
 
 ---
@@ -60,6 +63,7 @@ Non-secret config already in `wrangler.jsonc`:
 | `TURNSTILE_SITE_KEY` | `0x4AAAAAAB73shYt-jPMhXXB` | Public Turnstile key |
 | `SENTRY_ENVIRONMENT` | `production` | |
 | `SENTRY_RELEASE` | `nets-w4trc-org@1.0.0` | |
+| `MEMBERSHIP_LOOKUP_URL` | `https://members.w4trc.org/api/nets/resolve` | Callsign lookups for `/live`; empty turns it off |
 
 ---
 
@@ -78,6 +82,10 @@ wrangler d1 execute w4trc_netlogs --local --file=migrations/0001_init.sql
 wrangler d1 execute w4trc_netlogs --file=migrations/0001_init.sql
 ```
 
+Migrations are applied by hand, once each, in order: `0001_init.sql`, `0002_net_signups.sql`,
+`0003_live_checkins.sql` (adds start/end times, backup net control, `net_checkins` and `callsign_cache`).
+Apply `0003` before deploying the live logger, or `/live/submit` fails. Tests apply all of them automatically.
+
 ### Query production DB
 
 ```bash
@@ -91,6 +99,10 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/` | Home / landing page |
+| GET | `/live` | Live check-in logger for net control (autosaves in the browser) |
+| POST | `/live/submit` | Save a live net log (JSON, Turnstile-protected) |
+| GET | `/api/callsign?calls=` | Name lookups for up to 10 callsigns (cache → membership → QRZ → HamDB → callook) |
+| GET | `/api/live/defaults?date=` | Net control and backup signed up for a date |
 | GET | `/submit` | Net log submission form |
 | POST | `/submit` | Submit net log |
 | GET | `/view` | Net log list (requires auth) |
@@ -121,11 +133,15 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 
 ```
 src/
-  worker.ts         # Entire Worker — routes, HTML, handlers, email, DB
+  worker.ts         # Routes, HTML, handlers, email, DB
+  live.ts           # Live check-in logger page, validation and save
+  lookup.ts         # Callsign name lookups and cache
 migrations/
   0001_init.sql     # D1 schema (nets table + index)
+  0002_net_signups.sql
+  0003_live_checkins.sql
 test/
-  index.spec.ts     # Vitest tests
+  live.spec.ts      # Vitest tests (migrations applied by test/apply-migrations.ts)
 public/             # Static assets (if any)
 wrangler.jsonc      # Wrangler config (bindings, vars)
 ```
