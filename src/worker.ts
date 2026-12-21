@@ -1,6 +1,9 @@
 // src/worker.ts
 
 import * as Sentry from "@sentry/cloudflare";
+import {
+  LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
+} from "./live";
 
 export interface Env {
   DB: D1Database;
@@ -15,6 +18,10 @@ export interface Env {
   SENTRY_DSN?: string;          // add via wrangler secret
   SENTRY_ENVIRONMENT?: string;  // optional (e.g., "production", "staging")
   SENTRY_RELEASE?: string;      // optional (git sha/build id)
+  MEMBERSHIP_LOOKUP_URL?: string; // var: members.w4trc.org callsign lookup for /live
+  NETS_LOOKUP_TOKEN?: string;     // secret: bearer token for MEMBERSHIP_LOOKUP_URL
+  QRZ_USERNAME?: string;          // optional secret: QRZ XML lookups
+  QRZ_PASSWORD?: string;          // optional secret
 }
 
 /* ---------- HTML shell + styles ---------- */
@@ -66,6 +73,7 @@ const HTML = (body: string) => `<!doctype html>
   .spacer { height: 6px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; }
   .row { display:flex; gap:10px; flex-wrap: wrap; margin-top: 8px; }
+${LIVE_STYLES}
 </style>
 </head>
 <body>
@@ -441,6 +449,7 @@ async function handleSubmitGET(env?: Env) {
     <div class="card">
       <h1>W4TRC Net Submission</h1>
       <p class="muted">Submit totals for the weekly net. Fields marked * are required. For any questions, please email netcontrol@w4trc.org</p>
+      <p class="row" style="margin-top:0;"><a class="btn" href="/live">Running the net now? Use the live check-in log</a></p>
 
       <!-- Turnstile loader -->
       <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script>
@@ -497,6 +506,80 @@ async function handleSubmitGET(env?: Env) {
     </div>
   `;
   return new Response(HTML(body), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+}
+
+/* ---------- Live check-in logger (see src/live.ts) ---------- */
+async function handleLiveGET(env: Env) {
+  return new Response(HTML(renderLivePage(env.TURNSTILE_SITE_KEY ?? "")), {
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+async function handleLiveDefaults(request: Request, env: Env) {
+  const url = new URL(request.url);
+  const date = url.searchParams.get("date") ?? "";
+  if (!isValidNetDate(date)) return json({ error: "Invalid date" }, 400);
+  const weekday = await inferNetWeekday(env);
+  const byDateAndRole = await loadSignupAssignmentsForDates(env, [date]);
+  const pick = (role: NetRole) => {
+    const a = resolveRecurringOverride(date, role, weekday) ?? byDateAndRole.get(`${date}:${role}`);
+    return a ? { callsign: a.operator_callsign, name: a.operator_name } : null;
+  };
+  return json({ net_date: date, primary: pick("primary"), backup: pick("backup") });
+}
+
+function liveEmail(s: LiveSubmission, id: number | null) {
+  const fmt = (iso: string | null) => iso
+    ? new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York", timeZoneName: "short" }).format(new Date(iso))
+    : "—";
+  const checkedIn = s.checkins.filter((c) => c.in_at);
+  const rows = s.checkins.map((c, i) => `
+    <tr${c.in_at ? "" : ` style="color:#888"`}>
+      <td style="padding:6px;border:1px solid #ddd;">${i + 1}</td>
+      <td style="padding:6px;border:1px solid #ddd;"><strong>${escapeHtml(c.callsign)}</strong></td>
+      <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.name ?? "")}${c.source === "member" ? " (member)" : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${c.echolink ? "EchoLink" : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${c.in_at ? escapeHtml(fmt(c.in_at)) : "not checked in"}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${c.out_at ? escapeHtml(fmt(c.out_at)) : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.notes ?? "")}</td>
+    </tr>`).join("");
+  return {
+    subject: `W4TRC Net: ${s.net_date} — ${checkedIn.length} check-ins (${s.net_control_callsign})`,
+    html: `
+      <h2>W4TRC Net Report — ${escapeHtml(s.net_date)}</h2>
+      <p><strong>Net Control:</strong> ${escapeHtml(s.net_control_name)} (${escapeHtml(s.net_control_callsign)})<br/>
+         <strong>Backup:</strong> ${s.backup_control_callsign ? `${escapeHtml(s.backup_control_name ?? "")} (${escapeHtml(s.backup_control_callsign)})` : "—"}<br/>
+         <strong>Start / End:</strong> ${escapeHtml(fmt(s.start_time))} – ${escapeHtml(fmt(s.end_time))}<br/>
+         <strong>Check-ins:</strong> ${checkedIn.length} (${checkedIn.filter((c) => c.echolink).length} on EchoLink)</p>
+      <table style="border-collapse:collapse;border:1px solid #ddd;">
+        <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Mode</th><th>In</th><th>Out</th><th>Notes</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="7" style="padding:6px;">No check-ins.</td></tr>`}</tbody>
+      </table>
+      <p><strong>Comments:</strong><br/><pre>${escapeHtml(s.comments)}</pre></p>
+      <p>View all: <a href="https://nets.w4trc.org/view">https://nets.w4trc.org/view</a>${id ? ` · This net: <a href="https://nets.w4trc.org/net/${id}">https://nets.w4trc.org/net/${id}</a>` : ""}</p>
+    `,
+  };
+}
+
+async function handleLiveSubmitPOST(request: Request, env: Env) {
+  let body: any;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid request" }, 400); }
+
+  const outcome = await verifyTurnstile(request, env, typeof body?.turnstile === "string" ? body.turnstile : null);
+  if (!outcome.success) return json({ ok: false, error: "Human check failed, please complete it and submit again" }, 403);
+
+  const parsed = parseLiveSubmission(body);
+  if ("error" in parsed) return json({ ok: false, error: parsed.error }, 400);
+  const s = parsed.value;
+
+  const { id, duplicate } = await saveLiveNet(env.DB, s);
+  if (!duplicate) {
+    const mail = liveEmail(s, id);
+    await sendMail(env, mail.subject, mail.html);
+  }
+
+  Sentry.setTag("net.action", "live-submit");
+  return json({ ok: true, id, duplicate, check_ins_count: s.checkins.filter((c) => c.in_at).length });
 }
 
 
@@ -935,10 +1018,8 @@ async function handleNetDetailPOST(request: Request, env: Env, id: number) {
 }
 
 async function renderNetDetail(env: Env, id: number) {
-  const row = await env.DB.prepare(
-    `SELECT id, net_date, net_control_callsign, net_control_name, check_ins_count, check_ins_list, comments, created_at
-     FROM nets WHERE id = ?1`
-  ).bind(id).first();
+  // SELECT * so this page still works before migrations/0003 adds the live-logger columns
+  const row = await env.DB.prepare(`SELECT * FROM nets WHERE id = ?1`).bind(id).first();
   if (!row) {
     return new Response(HTML(`<div class="card err"><strong>Not found.</strong></div>`), {
       status: 404,
@@ -946,6 +1027,44 @@ async function renderNetDetail(env: Env, id: number) {
     });
   }
   const net = row as Record<string, unknown>;
+
+  let checkins: any[] = [];
+  try {
+    const q = await env.DB.prepare(
+      `SELECT position, callsign, name, lookup_source, via_echolink, checked_in_at, checked_out_at, notes
+       FROM net_checkins WHERE net_id = ?1 ORDER BY position ASC`
+    ).bind(id).all();
+    checkins = q.results ?? [];
+  } catch { /* table not created yet */ }
+
+  const fmtTime = (v: unknown) => typeof v === "string" && v
+    ? new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York" }).format(new Date(v))
+    : "";
+  const liveInfo = (net.start_time || net.end_time || net.backup_control_callsign) ? `
+      <div class="grid-3" style="margin-top:10px;">
+        <div><label>Net Start</label><input readonly value="${escapeHtml(fmtTime(net.start_time))}"/></div>
+        <div><label>Net End</label><input readonly value="${escapeHtml(fmtTime(net.end_time))}"/></div>
+        <div><label>Backup Net Control</label><input readonly value="${escapeHtml([net.backup_control_callsign, net.backup_control_name].filter(Boolean).join(" — "))}"/></div>
+      </div>` : "";
+  const checkinsTable = checkins.length ? `
+      <div style="margin-top:14px;" class="table-wrap">
+        <label>Check-ins</label>
+        <table>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Notes</th></tr></thead>
+          <tbody>${checkins.map((c) => `
+            <tr>
+              <td>${escapeHtml(String(c.position ?? ""))}</td>
+              <td class="call">${escapeHtml(String(c.callsign ?? ""))}</td>
+              <td>${escapeHtml(String(c.name ?? ""))}</td>
+              <td><span class="badge ${escapeHtml(String(c.lookup_source ?? ""))}">${escapeHtml(String(c.lookup_source ?? "").replace("_", " "))}</span></td>
+              <td>${c.via_echolink ? "Yes" : ""}</td>
+              <td>${c.checked_in_at ? escapeHtml(fmtTime(c.checked_in_at)) : "not checked in"}</td>
+              <td>${escapeHtml(fmtTime(c.checked_out_at))}</td>
+              <td>${escapeHtml(String(c.notes ?? ""))}</td>
+            </tr>`).join("")}
+          </tbody>
+        </table>
+      </div>` : "";
 
   const body = `
     <div class="card">
@@ -961,17 +1080,20 @@ async function renderNetDetail(env: Env, id: number) {
           <input readonly value="${escapeHtml(String(net.net_control_name ?? ""))}"/>
         </div>
       </div>
+      ${liveInfo}
       <div style="margin-top:10px;">
         <label># of Check-ins</label>
         <input readonly value="${String(net.check_ins_count ?? 0)}"/>
       </div>
+      ${checkinsTable}
 
+      ${checkins.length ? "" : `
       <div style="margin-top:14px;">
         <label>Check-ins List</label>
         <div class="card" style="padding:12px; margin-top:4px;">
           <div class="mono">${escapeHtml(String(net.check_ins_list ?? ""))}</div>
         </div>
-      </div>
+      </div>`}
 
       <div style="margin-top:14px;">
         <label>Comments</label>
@@ -1093,6 +1215,11 @@ export default Sentry.withSentry(
 
         if (pathname === "/submit" && request.method === "GET") return handleSubmitGET(env);
         if (pathname === "/submit" && request.method === "POST") return handleSubmitPOST(request, env);
+
+        if (pathname === "/live" && request.method === "GET") return handleLiveGET(env);
+        if (pathname === "/live/submit" && request.method === "POST") return handleLiveSubmitPOST(request, env);
+        if (pathname === "/api/live/defaults" && request.method === "GET") return handleLiveDefaults(request, env);
+        if (pathname === "/api/callsign" && request.method === "GET") return handleCallsignLookup(request, env);
 
         if (pathname === "/signup" && request.method === "GET") return handleSignupGET(request, env);
         if (pathname === "/signup/new" && request.method === "GET") return handleSignupNewGET(request, env);
