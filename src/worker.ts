@@ -5,6 +5,9 @@ import { LOGO_PNG_BASE64 } from "./logo";
 import {
   CHECKIN_TYPE_LABEL, LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
 } from "./live";
+import { LIVE_NET_NAME, WATCH_STYLES, renderWatchPage, parseWatchState, type LiveNet } from "./livenet";
+
+export { LiveNet } from "./livenet";
 
 export interface Env {
   DB: D1Database;
@@ -23,6 +26,7 @@ export interface Env {
   NETS_LOOKUP_TOKEN?: string;     // secret: bearer token for MEMBERSHIP_LOOKUP_URL
   QRZ_USERNAME?: string;          // optional secret: QRZ XML lookups
   QRZ_PASSWORD?: string;          // optional secret
+  LIVE_NET: DurableObjectNamespace<LiveNet>; // the net on the air, for /watch (see src/livenet.ts)
 }
 
 /* ---------- HTML shell + styles ---------- */
@@ -124,6 +128,7 @@ const HTML = (body: string) => `<!doctype html>
     .site-nav a { padding: 6px 10px; font-size: .85rem; }
   }
 ${LIVE_STYLES}
+${WATCH_STYLES}
 </style>
 </head>
 <body>
@@ -131,7 +136,7 @@ ${LIVE_STYLES}
     <header class="site-head">
       <a class="brand" href="https://w4trc.org/nets"><img src="/logo.png" alt="" width="46" height="46"/><span><b>W4TRC Nets</b><small>Kingsport Amateur Radio Club</small></span></a>
       <nav class="site-nav" aria-label="Nets pages">
-        <a href="/live">Live log</a><a href="/submit">Past net</a><a href="/view">History</a><a href="/signup">Sign up</a>
+        <a href="/watch">Listen live</a><a href="/live">Live log</a><a href="/submit">Past net</a><a href="/view">History</a><a href="/signup">Sign up</a>
       </nav>
     </header>
     ${body}
@@ -619,6 +624,48 @@ function liveEmail(s: LiveSubmission, id: number | null) {
   };
 }
 
+function liveNet(env: Env) {
+  return env.LIVE_NET.get(env.LIVE_NET.idFromName(LIVE_NET_NAME));
+}
+
+async function handleWatchGET() {
+  return new Response(HTML(renderWatchPage()), {
+    headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+/** Net control's page sends the whole log here as it changes; the Durable Object passes it on to /watch. */
+async function handleLivePushPOST(request: Request, env: Env) {
+  let body: any;
+  try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid request" }, 400); }
+  const uid = typeof body?.uid === "string" && /^[A-Za-z0-9-]{8,64}$/.test(body.uid) ? body.uid : null;
+  if (!uid) return json({ ok: false, error: "Missing submission id" }, 400);
+  const key = typeof body?.key === "string" && body.key ? body.key.slice(0, 100) : null;
+
+  // The first push of a net takes over /watch, so it gets the same human check as Submit
+  let checked = false;
+  if (!key) {
+    const outcome = await verifyTurnstile(request, env, typeof body?.turnstile === "string" ? body.turnstile : null);
+    if (!outcome.success) return json({ ok: false, reason: "needs_check", error: "Finish the human check to go live" }, 403);
+    checked = true;
+  }
+
+  const snapshot = parseWatchState({ ...body.state, ended: !!body.ended });
+  const result = await liveNet(env).push(uid, key, checked, snapshot);
+  if (!result.ok) {
+    const error = result.reason === "busy" ? "Another net is showing on the listen page right now" : "This page lost its place on the listen page; reload to go live again";
+    return json({ ok: false, reason: result.reason, error }, result.reason === "busy" ? 409 : 403);
+  }
+  return json(result);
+}
+
+async function handleLiveNow(env: Env) {
+  const r = await liveNet(env).snapshot();
+  return new Response(JSON.stringify(r), {
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" },
+  });
+}
+
 async function handleLiveSubmitPOST(request: Request, env: Env) {
   let body: any;
   try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid request" }, 400); }
@@ -635,6 +682,9 @@ async function handleLiveSubmitPOST(request: Request, env: Env) {
     const mail = liveEmail(s, id);
     await sendMail(env, mail.subject, mail.html);
   }
+
+  // Listeners on /watch see the net closed, linked to its saved log
+  try { await liveNet(env).finish(s.uid, id); } catch (err) { Sentry.captureException(err); }
 
   Sentry.setTag("net.action", "live-submit");
   return json({ ok: true, id, duplicate, check_ins_count: s.checkins.length });
@@ -1280,6 +1330,10 @@ export default Sentry.withSentry(
         }
         if (pathname === "/live" && request.method === "GET") return handleLiveGET(env);
         if (pathname === "/live/submit" && request.method === "POST") return handleLiveSubmitPOST(request, env);
+        if (pathname === "/watch" && request.method === "GET") return handleWatchGET();
+        if (pathname === "/api/live/push" && request.method === "POST") return handleLivePushPOST(request, env);
+        if (pathname === "/api/live/now" && request.method === "GET") return handleLiveNow(env);
+        if (pathname === "/api/live/watch" && request.method === "GET") return liveNet(env).fetch(request);
         if (pathname === "/api/live/defaults" && request.method === "GET") return handleLiveDefaults(request, env);
         if (pathname === "/api/callsign" && request.method === "GET") return handleCallsignLookup(request, env);
 

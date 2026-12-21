@@ -304,6 +304,11 @@ export function renderLivePage(siteKey: string) {
         </div>
         <div class="onair" id="onair" role="status"><span class="dot"></span><span id="onair_label">Not started</span><span class="clock" id="onair_clock"></span></div>
       </div>
+      <div class="share-live">
+        <label class="chk"><input type="checkbox" id="share_live" checked /> Show on the listen page</label>
+        <a href="/watch" target="_blank" rel="noopener">nets.w4trc.org/watch</a>
+        <span id="share_status" role="status"></span>
+      </div>
 
       <div id="msg" style="margin-top:14px;"></div>
 
@@ -411,6 +416,12 @@ const LIVE_SCRIPT = String.raw`
     var d = new Date(date + 'T' + hm);
     return isNaN(d.getTime()) ? null : d.toISOString();
   }
+  // A net that runs past midnight ends on the next day
+  function endIso() {
+    var start = toIso(state.net_date, state.start_hm), end = toIso(state.net_date, state.end_hm);
+    if (start && end && end < start) end = new Date(Date.parse(end) + 86400000).toISOString();
+    return end;
+  }
   function uid() {
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
     return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
@@ -428,14 +439,86 @@ const LIVE_SCRIPT = String.raw`
 
   var state = load() || fresh();
   function fresh() {
-    return { uid: uid(), net_date: today(), start_hm: '', end_hm: '', nc_call: '', nc_name: '', nc_src: '', bk_call: '', bk_name: '', bk_src: '', comments: '', checkins: [] };
+    return { uid: uid(), share: true, live_key: '', net_date: today(), start_hm: '', end_hm: '', nc_call: '', nc_name: '', nc_src: '', bk_call: '', bk_name: '', bk_src: '', comments: '', checkins: [] };
   }
   function load() {
     try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); return s && s.uid ? s : null; } catch (e) { return null; }
   }
-  function save() {
+  function store() {
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
   }
+  function save() { store(); schedulePush(); }
+
+  /* ---- listen page: send the log to /watch as it changes (see src/livenet.ts) ---- */
+  var pushTimer = null, pushing = false, pushAgain = false, watchers = 0, shareNote = '';
+  function wantsLive() { return state.share !== false && !!(state.start_hm || state.checkins.length); }
+  function schedulePush(delay) {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(pushNow, delay == null ? 400 : delay);
+  }
+  function shareStatus() {
+    var el = $('share_status');
+    if (!el) return;
+    var text = shareNote;
+    if (!text) {
+      if (state.share === false) text = 'Not shared.';
+      else if (!state.live_key) text = 'Goes live when you start the net or log the first check-in.';
+      else text = 'Live for listeners' + (watchers ? ' · ' + watchers + (watchers === 1 ? ' person' : ' people') + ' following along' : '') + '.';
+    }
+    el.textContent = text;
+  }
+  function liveState() {
+    return {
+      net_date: state.net_date, start_time: toIso(state.net_date, state.start_hm), end_time: state.end_hm ? endIso() : null,
+      net_control_callsign: normCall(state.nc_call) || '', net_control_name: state.nc_name,
+      backup_control_callsign: normCall(state.bk_call) || '', backup_control_name: state.bk_name,
+      checkins: state.checkins.map(function (c) {
+        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, checkin_type: c.checkin_type || 'in_out', in_at: c.in_at, done: !!c.done };
+      })
+    };
+  }
+  // ended: tell listeners this net is over (unshared, or cleared without submitting)
+  function pushNow(ended) {
+    var forUid = state.uid;
+    var off = ended === true || !wantsLive();
+    if (off && !state.live_key) { shareStatus(); return Promise.resolve(); }
+    if (pushing && ended !== true) { pushAgain = true; return Promise.resolve(); }
+    var body = { uid: state.uid, key: state.live_key || null, state: liveState(), ended: off };
+    if (!body.key) {
+      var tokenEl = document.querySelector('[name="cf-turnstile-response"]');
+      body.turnstile = tokenEl ? tokenEl.value : null;
+    }
+    pushing = true;
+    return fetch('/api/live/push', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Server error (' + r.status + ')' }; }); })
+      .then(function (d) {
+        if (state.uid !== forUid) return; // the form was cleared meanwhile
+        if (d.ok) {
+          shareNote = ''; watchers = d.watchers || 0;
+          if (!state.live_key) {
+            state.live_key = d.key; store();
+            // That human check is used up; Submit needs a fresh one
+            if (body.turnstile && window.turnstile) try { turnstile.reset(); } catch (e) {}
+          }
+        } else if (d.reason === 'needs_check') {
+          shareNote = 'Waiting for the human check below before going live...';
+          if (body.turnstile && window.turnstile) try { turnstile.reset(); } catch (e) {}
+          schedulePush(2500);
+        } else if (d.reason === 'bad_key') {
+          state.live_key = ''; store(); shareNote = ''; schedulePush(500);
+        } else {
+          shareNote = d.error || 'Could not reach the listen page.';
+          if (d.reason === 'busy') schedulePush(60000);
+        }
+      })
+      .catch(function () { shareNote = 'Offline; the listen page will catch up when the connection is back.'; schedulePush(5000); })
+      .then(function () {
+        pushing = false; shareStatus();
+        if (pushAgain) { pushAgain = false; schedulePush(); }
+      });
+  }
+  // Keep the net claimed during quiet stretches and the listener count fresh
+  setInterval(function () { if (state.live_key && wantsLive()) pushNow(); }, 60000);
 
   function message(kind, html) {
     $('msg').innerHTML = html ? '<div class="' + kind + '">' + html + '</div>' : '';
@@ -690,12 +773,6 @@ const LIVE_SCRIPT = String.raw`
     if (state.checkins.some(function (c) { return c.source === 'pending'; })) { message('err', 'Still looking up a callsign. Try again in a moment.'); return; }
     if (!state.end_hm) { state.end_hm = nowHM(); $('end_time').value = state.end_hm; save(); }
 
-    // A net that runs past midnight ends on the next day
-    function endIso() {
-      var start = toIso(state.net_date, state.start_hm), end = toIso(state.net_date, state.end_hm);
-      if (start && end && end < start) end = new Date(Date.parse(end) + 86400000).toISOString();
-      return end;
-    }
     var tokenEl = document.querySelector('[name="cf-turnstile-response"]');
     var payload = {
       uid: state.uid,
@@ -722,6 +799,7 @@ const LIVE_SCRIPT = String.raw`
         localStorage.removeItem(KEY);
         var kept = state;
         state = fresh();
+        shareNote = ''; watchers = 0;
         message('ok', '<strong>Saved!</strong> ' + d.check_ins_count + ' check-ins for ' + esc(kept.net_date) + ' are in the net log. <a href="/view">View history</a>' + (d.id ? ' &middot; <a href="/net/' + d.id + '">This net</a>' : '') + '. The form is clear for the next net.');
         resetForm();
       })
@@ -735,6 +813,7 @@ const LIVE_SCRIPT = String.raw`
   function resetForm() {
     ['net_date', 'start_time', 'end_time', 'nc_call', 'nc_name', 'bk_call', 'bk_name', 'comments'].forEach(function (id) { $(id).value = ''; });
     $('net_date').value = state.net_date;
+    $('share_live').checked = state.share !== false;
     $('nc_call_src').textContent = ''; $('bk_call_src').textContent = '';
     save(); render();
     window.scrollTo(0, 0);
@@ -742,7 +821,8 @@ const LIVE_SCRIPT = String.raw`
 
   $('reset').addEventListener('click', function () {
     if (state.checkins.length && !confirm('Clear this net log without submitting it?')) return;
-    state = fresh(); message('', ''); resetForm();
+    if (state.live_key) pushNow(true);
+    state = fresh(); shareNote = ''; watchers = 0; message('', ''); resetForm();
   });
 
   // On-air indicator: running clock from Net Start until Net End
@@ -764,6 +844,11 @@ const LIVE_SCRIPT = String.raw`
   }
   setInterval(updateOnAir, 1000);
   updateOnAir();
+
+  $('share_live').checked = state.share !== false;
+  $('share_live').addEventListener('change', function () { state.share = $('share_live').checked; shareNote = ''; save(); shareStatus(); });
+  shareStatus();
+  if (wantsLive()) schedulePush(1500); // catch the listen page up after a reload
 
   render();
   if (state.checkins.length) message('ok', 'Picked up where you left off: ' + state.checkins.length + ' check-ins from this browser.');
