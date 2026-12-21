@@ -305,7 +305,7 @@ export function renderLivePage(siteKey: string) {
         <div class="onair" id="onair" role="status"><span class="dot"></span><span id="onair_label">Not started</span><span class="clock" id="onair_clock"></span></div>
       </div>
       <div class="share-live">
-        <label class="chk"><input type="checkbox" id="share_live" checked /> Show on the listen page</label>
+        <label class="chk"><input type="checkbox" id="share_live" checked /> Share on Follow live</label>
         <a href="/watch" target="_blank" rel="noopener">nets.w4trc.org/watch</a>
         <span id="share_status" role="status"></span>
       </div>
@@ -449,7 +449,7 @@ const LIVE_SCRIPT = String.raw`
   }
   function save() { store(); schedulePush(); }
 
-  /* ---- listen page: send the log to /watch as it changes (see src/livenet.ts) ---- */
+  /* ---- Follow live page: send the log to /watch as it changes (see src/livenet.ts) ---- */
   var pushTimer = null, pushing = false, pushAgain = false, watchers = 0, shareNote = '';
   function wantsLive() { return state.share !== false && !!(state.start_hm || state.checkins.length); }
   function schedulePush(delay) {
@@ -463,7 +463,7 @@ const LIVE_SCRIPT = String.raw`
     if (!text) {
       if (state.share === false) text = 'Not shared.';
       else if (!state.live_key) text = 'Goes live when you start the net or log the first check-in.';
-      else text = 'Live for listeners' + (watchers ? ' · ' + watchers + (watchers === 1 ? ' person' : ' people') + ' following along' : '') + '.';
+      else text = 'Shared live' + (watchers ? ' · ' + watchers + (watchers === 1 ? ' person' : ' people') + ' following along' : '') + '.';
     }
     el.textContent = text;
   }
@@ -477,7 +477,7 @@ const LIVE_SCRIPT = String.raw`
       })
     };
   }
-  // ended: tell listeners this net is over (unshared, or cleared without submitting)
+  // ended: tell followers this net is over (unshared, or cleared without submitting)
   function pushNow(ended) {
     var forUid = state.uid;
     var off = ended === true || !wantsLive();
@@ -507,17 +507,17 @@ const LIVE_SCRIPT = String.raw`
         } else if (d.reason === 'bad_key') {
           state.live_key = ''; store(); shareNote = ''; schedulePush(500);
         } else {
-          shareNote = d.error || 'Could not reach the listen page.';
+          shareNote = d.error || 'Could not reach the Follow live page.';
           if (d.reason === 'busy') schedulePush(60000);
         }
       })
-      .catch(function () { shareNote = 'Offline; the listen page will catch up when the connection is back.'; schedulePush(5000); })
+      .catch(function () { shareNote = 'Offline; the Follow live page will catch up when the connection is back.'; schedulePush(5000); })
       .then(function () {
         pushing = false; shareStatus();
         if (pushAgain) { pushAgain = false; schedulePush(); }
       });
   }
-  // Keep the net claimed during quiet stretches and the listener count fresh
+  // Keep the net claimed during quiet stretches and the follower count fresh
   setInterval(function () { if (state.live_key && wantsLive()) pushNow(); }, 60000);
 
   function message(kind, html) {
@@ -848,7 +848,7 @@ const LIVE_SCRIPT = String.raw`
   $('share_live').checked = state.share !== false;
   $('share_live').addEventListener('change', function () { state.share = $('share_live').checked; shareNote = ''; save(); shareStatus(); });
   shareStatus();
-  if (wantsLive()) schedulePush(1500); // catch the listen page up after a reload
+  if (wantsLive()) schedulePush(1500); // catch the Follow live page up after a reload
 
   render();
   if (state.checkins.length) message('ok', 'Picked up where you left off: ' + state.checkins.length + ' check-ins from this browser.');

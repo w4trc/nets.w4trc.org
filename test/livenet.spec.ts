@@ -41,7 +41,7 @@ beforeEach(async () => {
 });
 
 describe('parseWatchState', () => {
-	it('keeps only what listeners should see', () => {
+	it('keeps only what followers should see', () => {
 		const s = parseWatchState(liveState());
 		expect(s.status).toBe('live');
 		expect(s.net_control).toEqual({ callsign: 'W4TRC', name: 'Club Station' });
@@ -61,7 +61,7 @@ describe('parseWatchState', () => {
 });
 
 describe('/api/live/push', () => {
-	it('claims the listen page, then needs the key', async () => {
+	it('claims the Follow live page, then needs the key', async () => {
 		let res = await call('/api/live/push', post({ uid: 'net-uid-0001', state: liveState() }));
 		expect(res.status).toBe(200);
 		const first = await res.json<any>();
@@ -118,7 +118,7 @@ describe('/api/live/push', () => {
 	});
 });
 
-describe('listeners', () => {
+describe('followers', () => {
 	it('get the net over a WebSocket as soon as they connect, then every change', async () => {
 		const { key } = await (await call('/api/live/push', post({ uid: 'net-uid-0001', state: liveState() }))).json<any>();
 
@@ -163,7 +163,7 @@ describe('listeners', () => {
 		const res = await call('/watch');
 		expect(res.status).toBe(200);
 		const html = await res.text();
-		expect(html).toContain('Listen along');
+		expect(html).toContain('Follow along');
 		expect(html).toContain('/api/live/watch');
 	});
 });

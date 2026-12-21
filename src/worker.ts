@@ -136,7 +136,7 @@ ${WATCH_STYLES}
     <header class="site-head">
       <a class="brand" href="https://w4trc.org/nets"><img src="/logo.png" alt="" width="46" height="46"/><span><b>W4TRC Nets</b><small>Kingsport Amateur Radio Club</small></span></a>
       <nav class="site-nav" aria-label="Nets pages">
-        <a href="/watch">Listen live</a><a href="/live">Live log</a><a href="/submit">Past net</a><a href="/view">History</a><a href="/signup">Sign up</a>
+        <a href="/watch">Follow live</a><a href="/live">Live log</a><a href="/submit">Past net</a><a href="/view">History</a><a href="/signup">Sign up</a>
       </nav>
     </header>
     ${body}
@@ -653,7 +653,7 @@ async function handleLivePushPOST(request: Request, env: Env) {
   const snapshot = parseWatchState({ ...body.state, ended: !!body.ended });
   const result = await liveNet(env).push(uid, key, checked, snapshot);
   if (!result.ok) {
-    const error = result.reason === "busy" ? "Another net is showing on the listen page right now" : "This page lost its place on the listen page; reload to go live again";
+    const error = result.reason === "busy" ? "Another net is showing on the Follow live page right now" : "This page lost its place on the Follow live page; reload to go live again";
     return json({ ok: false, reason: result.reason, error }, result.reason === "busy" ? 409 : 403);
   }
   return json(result);
@@ -683,7 +683,7 @@ async function handleLiveSubmitPOST(request: Request, env: Env) {
     await sendMail(env, mail.subject, mail.html);
   }
 
-  // Listeners on /watch see the net closed, linked to its saved log
+  // People following on /watch see the net closed, linked to its saved log
   try { await liveNet(env).finish(s.uid, id); } catch (err) { Sentry.captureException(err); }
 
   Sentry.setTag("net.action", "live-submit");
