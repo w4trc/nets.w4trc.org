@@ -195,6 +195,10 @@ export const LIVE_STYLES = `
   #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
   .tog .lbl, .pos-m { display:none; }
+  /* One button per check-in: tap to switch between In and Out */
+  .io { min-width: 84px; padding: 8px 14px; border-radius: 999px; font: inherit; font-weight: 800; letter-spacing: .03em; cursor: pointer; }
+  .io.in { background: #123a24; border: 1px solid #1d5d36; color: #bff3cf; }
+  .io.out { background: #3a2412; border: 1px solid #7a4a1d; color: #ffd9b0; }
   .goback { margin-top:10px; padding:10px 12px; border:1px solid #8a7420; background:#2a2410; border-radius:12px; color:#ffe9a8; }
   .goback button { background:transparent; border:1px solid #8a7420; color:#ffe9a8; border-radius:999px; padding:4px 10px; margin:2px 4px 2px 0; font:inherit; font-weight:700; cursor:pointer; }
   .goback button.done { opacity:.5; text-decoration:line-through; }
@@ -217,7 +221,7 @@ export const LIVE_STYLES = `
     #checkins thead { display: none; }
     #checkins tr {
       display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
-      grid-template-areas: "call call src x" "name name name name" "el in out cm" "notes notes notes notes";
+      grid-template-areas: "call call src x" "name name name name" "el io io cm" "notes notes notes notes";
       padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel-2);
     }
     #checkins tr.out td { opacity: 1; }
@@ -230,7 +234,7 @@ export const LIVE_STYLES = `
     .c-src { grid-area: src; align-self: center; justify-self: center; }
     .c-x { grid-area: x; justify-self: end; }
     .c-name { grid-area: name; }
-    .c-el { grid-area: el; } .c-in { grid-area: in; } .c-out { grid-area: out; } .c-cm { grid-area: cm; }
+    .c-el { grid-area: el; } .c-io { grid-area: io; } .c-cm { grid-area: cm; }
     .c-notes { grid-area: notes; }
     #checkins input.name, #checkins input.note { width: 100%; padding: 10px 12px; }
     .x { width: 44px; height: 44px; font-size: 1.3rem; }
@@ -242,7 +246,7 @@ export const LIVE_STYLES = `
     .tog { padding: 0 2px; overflow: hidden; }
     .tog:has(input:checked) { background: #123a24; border-color: #1d5d36; color: #bff3cf; }
     .c-el .tog:has(input:checked) { background: #1d2a4d; border-color: #6a7fd0; color: #dbe3ff; }
-    .c-out .tog:has(input:checked) { background: #3a2412; border-color: #7a4a1d; color: #ffd9b0; }
+    .io { width: 100%; min-height: 56px; font-size: 1.1rem; border-radius: 12px; }
     .c-cm .tog:has(input:checked) { background: #3d3410; border-color: #8a7420; color: #ffe9a8; }
     .tog:has(input:focus-visible) { outline: 2px solid #b0c4ff; }
     .row .btn { flex: 1 1 100%; text-align: center; min-height: 48px; }
@@ -309,7 +313,7 @@ export function renderLivePage(siteKey: string) {
 
       <div class="table-wrap">
         <table id="checkins">
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Comments</th><th>Notes</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In / Out</th><th>Comments</th><th>Notes</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -454,7 +458,7 @@ const LIVE_SCRIPT = String.raw`
   function render() {
     var tbody = $('checkins').querySelector('tbody');
     if (!state.checkins.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="9" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
     } else {
       tbody.innerHTML = state.checkins.map(function (c, i) {
         var src = c.source || 'not_found';
@@ -468,8 +472,7 @@ const LIVE_SCRIPT = String.raw`
           '<td class="c-name"><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" aria-label="Name for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-src"><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
           '<td class="c-el">' + tog('echolink', 'EchoLink', c.echolink) + '</td>' +
-          '<td class="c-in">' + tog('in', 'In', !!c.in_at) + '</td>' +
-          '<td class="c-out">' + tog('out', 'Out', !!c.out_at) + '</td>' +
+          '<td class="c-io"><button type="button" class="io ' + (c.out_at ? 'out' : 'in') + '" data-act="io" data-i="' + i + '" aria-label="' + esc(c.callsign) + ' is ' + (c.out_at ? 'out' : 'in') + ', tap to switch">' + (c.out_at ? 'Out' : 'In') + '</button></td>' +
           '<td class="c-cm">' + tog('comments', 'Comments', !!c.has_comments) + '</td>' +
           '<td class="c-notes"><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Notes" aria-label="Notes for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-x"><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove ' + esc(c.callsign) + '" aria-label="Remove ' + esc(c.callsign) + '">&times;</button></td>' +
@@ -517,8 +520,6 @@ const LIVE_SCRIPT = String.raw`
     if (!c) return;
     var act = t.getAttribute('data-act');
     if (act === 'echolink') c.echolink = t.checked;
-    else if (act === 'in') { c.in_at = t.checked ? (c.in_at || new Date().toISOString()) : null; if (!t.checked) c.out_at = null; }
-    else if (act === 'out') { c.out_at = t.checked ? new Date().toISOString() : null; if (t.checked && !c.in_at) c.in_at = c.out_at; }
     else if (act === 'comments') { c.has_comments = t.checked; c.comments_done = false; }
     else return;
     save(); render();
@@ -535,6 +536,15 @@ const LIVE_SCRIPT = String.raw`
   });
   $('checkins').addEventListener('click', function (e) {
     var t = e.target;
+    if (t.getAttribute('data-act') === 'io') {
+      var row = state.checkins[Number(t.getAttribute('data-i'))];
+      if (!row) return;
+      if (row.out_at) row.out_at = null;
+      else { row.in_at = row.in_at || new Date().toISOString(); row.out_at = new Date().toISOString(); }
+      row.in_at = row.in_at || new Date().toISOString();
+      save(); render();
+      return;
+    }
     if (t.getAttribute('data-act') !== 'remove') return;
     var c = state.checkins[Number(t.getAttribute('data-i'))];
     if (!c) return;
