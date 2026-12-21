@@ -16,6 +16,7 @@ export type LiveCheckin = {
   echolink: boolean;
   in_at: string | null;
   out_at: string | null;
+  has_comments: boolean; // net control goes back to them for comments at the end
   notes: string | null;
 };
 
@@ -88,6 +89,7 @@ export function parseLiveSubmission(body: any): { error: string } | { value: Liv
       echolink: !!c?.echolink,
       in_at: isoOrNull(c?.in_at),
       out_at: isoOrNull(c?.out_at),
+      has_comments: !!c?.has_comments,
       notes: str(c?.notes, 500),
     });
   }
@@ -113,7 +115,7 @@ export function checkinsListText(checkins: LiveCheckin[]) {
   return checkins
     .filter((c) => c.in_at)
     .map((c) => {
-      const tags = [c.echolink ? "EchoLink" : "", c.out_at ? "out early" : ""].filter(Boolean);
+      const tags = [c.echolink ? "EchoLink" : "", c.has_comments ? "comments" : "", c.out_at ? "out early" : ""].filter(Boolean);
       return [c.callsign, c.name ?? "", tags.length ? `(${tags.join(", ")})` : ""].filter(Boolean).join(" ");
     })
     .join("\n");
@@ -136,9 +138,10 @@ export async function saveLiveNet(db: D1Database, s: LiveSubmission) {
     ),
     ...s.checkins.map((c, i) => db.prepare(
       `INSERT INTO net_checkins (net_id, position, callsign, name, lookup_source, is_member, via_echolink,
-                                 checked_in_at, checked_out_at, notes)
-       VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
-    ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at, c.notes)),
+                                 checked_in_at, checked_out_at, has_comments, notes)
+       VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+    ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at,
+           c.has_comments ? 1 : 0, c.notes)),
   ];
   await db.batch(statements);
 
@@ -192,7 +195,9 @@ export const LIVE_STYLES = `
   #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
   .tog .lbl, .pos-m { display:none; }
-  .tog .t { margin-left:4px; }
+  .goback { margin-top:10px; padding:10px 12px; border:1px solid #8a7420; background:#2a2410; border-radius:12px; color:#ffe9a8; }
+  .goback button { background:transparent; border:1px solid #8a7420; color:#ffe9a8; border-radius:999px; padding:4px 10px; margin:2px 4px 2px 0; font:inherit; font-weight:700; cursor:pointer; }
+  .goback button.done { opacity:.5; text-decoration:line-through; }
   input, textarea { font-size:16px; } /* 16px or more stops iOS Safari zooming in on focus */
 
   /* Phones: each check-in becomes a card with big toggles, and the callsign bar stays on screen */
@@ -211,8 +216,8 @@ export const LIVE_STYLES = `
     #checkins, #checkins tbody { display: block; }
     #checkins thead { display: none; }
     #checkins tr {
-      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;
-      grid-template-areas: "call src x" "name name name" "el in out" "notes notes notes";
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+      grid-template-areas: "call call src x" "name name name name" "el in out cm" "notes notes notes notes";
       padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel-2);
     }
     #checkins tr.out td { opacity: 1; }
@@ -225,7 +230,7 @@ export const LIVE_STYLES = `
     .c-src { grid-area: src; align-self: center; justify-self: center; }
     .c-x { grid-area: x; justify-self: end; }
     .c-name { grid-area: name; }
-    .c-el { grid-area: el; } .c-in { grid-area: in; } .c-out { grid-area: out; }
+    .c-el { grid-area: el; } .c-in { grid-area: in; } .c-out { grid-area: out; } .c-cm { grid-area: cm; }
     .c-notes { grid-area: notes; }
     #checkins input.name, #checkins input.note { width: 100%; padding: 10px 12px; }
     .x { width: 44px; height: 44px; font-size: 1.3rem; }
@@ -233,10 +238,12 @@ export const LIVE_STYLES = `
            border: 1px solid var(--border); border-radius: 12px; background: var(--panel); cursor: pointer; text-align: center; }
     .tog input { position: absolute; opacity: 0; pointer-events: none; }
     .tog .lbl { display: block; font-size: 1rem; }
-    .tog .t { display: block; margin: 0; }
+    .tog .lbl { font-size: .85rem; letter-spacing: -.01em; }
+    .tog { padding: 0 2px; overflow: hidden; }
     .tog:has(input:checked) { background: #123a24; border-color: #1d5d36; color: #bff3cf; }
     .c-el .tog:has(input:checked) { background: #1d2a4d; border-color: #6a7fd0; color: #dbe3ff; }
     .c-out .tog:has(input:checked) { background: #3a2412; border-color: #7a4a1d; color: #ffd9b0; }
+    .c-cm .tog:has(input:checked) { background: #3d3410; border-color: #8a7420; color: #ffe9a8; }
     .tog:has(input:focus-visible) { outline: 2px solid #b0c4ff; }
     .row .btn { flex: 1 1 100%; text-align: center; min-height: 48px; }
   }
@@ -298,10 +305,11 @@ export function renderLivePage(siteKey: string) {
       </form>
 
       <div class="stats" id="stats"></div>
+      <div id="goback"></div>
 
       <div class="table-wrap">
         <table id="checkins">
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Notes</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Comments</th><th>Notes</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -316,7 +324,7 @@ export function renderLivePage(siteKey: string) {
         <button class="btn" type="button" id="submit">Submit net log</button>
         <button class="btn btn-ghost" type="button" id="reset">Clear and start a new net</button>
       </p>
-      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Unchecking In keeps a callsign on the list without counting it.</p>
+      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Check Comments for anyone you'll come back to at the end; they collect in the yellow list, and tapping a call there crosses it off.</p>
     </div>
     <script>${LIVE_SCRIPT}</script>
   `;
@@ -336,10 +344,6 @@ const LIVE_SCRIPT = String.raw`
   function nowHM() {
     var d = new Date();
     return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-  }
-  function fmtTime(iso) {
-    if (!iso) return '';
-    return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   }
   function toIso(date, hm) {
     if (!date || !hm) return null;
@@ -450,23 +454,24 @@ const LIVE_SCRIPT = String.raw`
   function render() {
     var tbody = $('checkins').querySelector('tbody');
     if (!state.checkins.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="10" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
     } else {
       tbody.innerHTML = state.checkins.map(function (c, i) {
         var src = c.source || 'not_found';
-        var tog = function (act, label, on, time) {
+        var tog = function (act, label, on) {
           return '<label class="chk tog"><input type="checkbox" data-act="' + act + '" data-i="' + i + '"' + (on ? ' checked' : '') + ' />' +
-            '<span class="lbl">' + label + '</span>' + (time ? '<span class="t">' + esc(time) + '</span>' : '') + '</label>';
+            '<span class="lbl">' + label + '</span></label>';
         };
         return '<tr data-call="' + esc(c.callsign) + '"' + (c.out_at ? ' class="out"' : '') + '>' +
           '<td class="c-pos">' + (i + 1) + '</td>' +
           '<td class="c-call call"><span class="pos-m">' + (i + 1) + '.</span> ' + esc(c.callsign) + '</td>' +
           '<td class="c-name"><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" aria-label="Name for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-src"><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
-          '<td class="c-el">' + tog('echolink', 'EchoLink', c.echolink, '') + '</td>' +
-          '<td class="c-in">' + tog('in', 'In', !!c.in_at, fmtTime(c.in_at)) + '</td>' +
-          '<td class="c-out">' + tog('out', 'Out', !!c.out_at, fmtTime(c.out_at)) + '</td>' +
-          '<td class="c-notes"><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Traffic, comments" aria-label="Notes for ' + esc(c.callsign) + '" /></td>' +
+          '<td class="c-el">' + tog('echolink', 'EchoLink', c.echolink) + '</td>' +
+          '<td class="c-in">' + tog('in', 'In', !!c.in_at) + '</td>' +
+          '<td class="c-out">' + tog('out', 'Out', !!c.out_at) + '</td>' +
+          '<td class="c-cm">' + tog('comments', 'Comments', !!c.has_comments) + '</td>' +
+          '<td class="c-notes"><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Notes" aria-label="Notes for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-x"><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove ' + esc(c.callsign) + '" aria-label="Remove ' + esc(c.callsign) + '">&times;</button></td>' +
         '</tr>';
       }).join('');
@@ -487,8 +492,24 @@ const LIVE_SCRIPT = String.raw`
       '<span class="stat"><strong>' + inCount + '</strong> checked in</span>' +
       '<span class="stat"><strong>' + members + '</strong> members</span>' +
       '<span class="stat"><strong>' + el + '</strong> on EchoLink</span>' +
-      '<span class="stat"><strong>' + out + '</strong> checked out early</span>';
+      '<span class="stat"><strong>' + out + '</strong> out early</span>';
+    // Who to go back to for comments at the end; tap a call to cross it off
+    var back = state.checkins.filter(function (c) { return c.has_comments && c.in_at; });
+    $('goback').innerHTML = back.length
+      ? '<div class="goback"><strong>Go back to for comments:</strong> ' + back.map(function (c) {
+          return '<button type="button" data-goback="' + esc(c.callsign) + '"' + (c.comments_done ? ' class="done"' : '') + '>' + esc(c.callsign) + '</button>';
+        }).join('') + '</div>'
+      : '';
   }
+
+  $('goback').addEventListener('click', function (e) {
+    var call = e.target.getAttribute && e.target.getAttribute('data-goback');
+    if (!call) return;
+    var c = state.checkins[findRow(call)];
+    if (!c) return;
+    c.comments_done = !c.comments_done;
+    save(); renderStats(); flash(call);
+  });
 
   $('checkins').addEventListener('change', function (e) {
     var t = e.target, i = Number(t.getAttribute('data-i'));
@@ -498,6 +519,7 @@ const LIVE_SCRIPT = String.raw`
     if (act === 'echolink') c.echolink = t.checked;
     else if (act === 'in') { c.in_at = t.checked ? (c.in_at || new Date().toISOString()) : null; if (!t.checked) c.out_at = null; }
     else if (act === 'out') { c.out_at = t.checked ? new Date().toISOString() : null; if (t.checked && !c.in_at) c.in_at = c.out_at; }
+    else if (act === 'comments') { c.has_comments = t.checked; c.comments_done = false; }
     else return;
     save(); render();
   });
@@ -600,7 +622,7 @@ const LIVE_SCRIPT = String.raw`
       backup_control_name: state.bk_name || null,
       comments: state.comments || '',
       checkins: state.checkins.map(function (c) {
-        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: c.out_at, notes: c.notes };
+        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: c.out_at, has_comments: !!c.has_comments, notes: c.notes };
       }),
       turnstile: tokenEl ? tokenEl.value : null
     };

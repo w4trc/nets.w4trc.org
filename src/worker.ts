@@ -539,8 +539,8 @@ function liveEmail(s: LiveSubmission, id: number | null) {
       <td style="padding:6px;border:1px solid #ddd;"><strong>${escapeHtml(c.callsign)}</strong></td>
       <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.name ?? "")}${c.source === "member" ? " (member)" : ""}</td>
       <td style="padding:6px;border:1px solid #ddd;">${c.echolink ? "EchoLink" : ""}</td>
-      <td style="padding:6px;border:1px solid #ddd;">${c.in_at ? escapeHtml(fmt(c.in_at)) : "not checked in"}</td>
-      <td style="padding:6px;border:1px solid #ddd;">${c.out_at ? escapeHtml(fmt(c.out_at)) : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${c.in_at ? "In" : "not checked in"}${c.out_at ? ", out early" : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${c.has_comments ? "Yes" : ""}</td>
       <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.notes ?? "")}</td>
     </tr>`).join("");
   return {
@@ -552,7 +552,7 @@ function liveEmail(s: LiveSubmission, id: number | null) {
          <strong>Start / End:</strong> ${escapeHtml(fmt(s.start_time))} – ${escapeHtml(fmt(s.end_time))}<br/>
          <strong>Check-ins:</strong> ${checkedIn.length} (${checkedIn.filter((c) => c.echolink).length} on EchoLink)</p>
       <table style="border-collapse:collapse;border:1px solid #ddd;">
-        <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Mode</th><th>In</th><th>Out</th><th>Notes</th></tr></thead>
+        <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Mode</th><th>In / Out</th><th>Comments</th><th>Notes</th></tr></thead>
         <tbody>${rows || `<tr><td colspan="7" style="padding:6px;">No check-ins.</td></tr>`}</tbody>
       </table>
       <p><strong>Comments:</strong><br/><pre>${escapeHtml(s.comments)}</pre></p>
@@ -1031,7 +1031,7 @@ async function renderNetDetail(env: Env, id: number) {
   let checkins: any[] = [];
   try {
     const q = await env.DB.prepare(
-      `SELECT position, callsign, name, lookup_source, via_echolink, checked_in_at, checked_out_at, notes
+      `SELECT *
        FROM net_checkins WHERE net_id = ?1 ORDER BY position ASC`
     ).bind(id).all();
     checkins = q.results ?? [];
@@ -1050,7 +1050,7 @@ async function renderNetDetail(env: Env, id: number) {
       <div style="margin-top:14px;" class="table-wrap">
         <label>Check-ins</label>
         <table>
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In</th><th>Out</th><th>Notes</th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In / Out</th><th>Comments</th><th>Notes</th></tr></thead>
           <tbody>${checkins.map((c) => `
             <tr>
               <td>${escapeHtml(String(c.position ?? ""))}</td>
@@ -1058,8 +1058,8 @@ async function renderNetDetail(env: Env, id: number) {
               <td>${escapeHtml(String(c.name ?? ""))}</td>
               <td><span class="badge ${escapeHtml(String(c.lookup_source ?? ""))}">${escapeHtml(String(c.lookup_source ?? "").replace("_", " "))}</span></td>
               <td>${c.via_echolink ? "Yes" : ""}</td>
-              <td>${c.checked_in_at ? escapeHtml(fmtTime(c.checked_in_at)) : "not checked in"}</td>
-              <td>${escapeHtml(fmtTime(c.checked_out_at))}</td>
+              <td>${c.checked_in_at ? "In" : "not checked in"}${c.checked_out_at ? ", out early" : ""}</td>
+              <td>${c.has_comments ? "Yes" : ""}</td>
               <td>${escapeHtml(String(c.notes ?? ""))}</td>
             </tr>`).join("")}
           </tbody>
