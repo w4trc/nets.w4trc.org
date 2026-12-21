@@ -191,6 +191,55 @@ export const LIVE_STYLES = `
   .x { background:transparent; border:1px solid var(--border); color:var(--muted); border-radius:8px; padding:4px 9px; cursor:pointer; }
   #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
+  .tog .lbl, .pos-m { display:none; }
+  .tog .t { margin-left:4px; }
+  input, textarea { font-size:16px; } /* 16px or more stops iOS Safari zooming in on focus */
+
+  /* Phones: each check-in becomes a card with big toggles, and the callsign bar stays on screen */
+  @media (max-width: 700px) {
+    .wrap { padding: 10px 10px 40px; }
+    .card { padding: 16px; border-radius: 14px; }
+    h1 { font-size: 1.45rem; }
+    .live-top .btn { margin-top: 0; padding: 8px 12px; font-size: .9rem; }
+    .entry { position: sticky; top: 0; z-index: 5; margin: 14px -6px 0; padding: 10px; box-shadow: 0 8px 18px rgba(0,0,0,.45); }
+    .entry input[type=text] { flex: 1 1 100%; min-width: 0; font-size: 1.25rem; padding: 12px; }
+    .entry .chk { flex: 1; justify-content: center; min-height: 48px; border: 1px solid var(--border); border-radius: 12px; }
+    .entry .btn { flex: 1; min-height: 48px; font-size: 1rem; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .stat { text-align: center; }
+    .table-wrap { overflow: visible; }
+    #checkins, #checkins tbody { display: block; }
+    #checkins thead { display: none; }
+    #checkins tr {
+      display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;
+      grid-template-areas: "call src x" "name name name" "el in out" "notes notes notes";
+      padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel-2);
+    }
+    #checkins tr.out td { opacity: 1; }
+    #checkins tr.out { opacity: .65; }
+    #checkins td { display: block; padding: 0; border: 0; min-width: 0; }
+    #checkins td[colspan] { grid-column: 1 / -1; }
+    .c-pos { display: none !important; }
+    .pos-m { display: inline; color: var(--muted); font-weight: 400; }
+    .c-call { grid-area: call; align-self: center; font-size: 1.2rem; white-space: nowrap; }
+    .c-src { grid-area: src; align-self: center; justify-self: center; }
+    .c-x { grid-area: x; justify-self: end; }
+    .c-name { grid-area: name; }
+    .c-el { grid-area: el; } .c-in { grid-area: in; } .c-out { grid-area: out; }
+    .c-notes { grid-area: notes; }
+    #checkins input.name, #checkins input.note { width: 100%; padding: 10px 12px; }
+    .x { width: 44px; height: 44px; font-size: 1.3rem; }
+    .tog { display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 2px; width: 100%; min-height: 56px;
+           border: 1px solid var(--border); border-radius: 12px; background: var(--panel); cursor: pointer; text-align: center; }
+    .tog input { position: absolute; opacity: 0; pointer-events: none; }
+    .tog .lbl { display: block; font-size: 1rem; }
+    .tog .t { display: block; margin: 0; }
+    .tog:has(input:checked) { background: #123a24; border-color: #1d5d36; color: #bff3cf; }
+    .c-el .tog:has(input:checked) { background: #1d2a4d; border-color: #6a7fd0; color: #dbe3ff; }
+    .c-out .tog:has(input:checked) { background: #3a2412; border-color: #7a4a1d; color: #ffd9b0; }
+    .tog:has(input:focus-visible) { outline: 2px solid #b0c4ff; }
+    .row .btn { flex: 1 1 100%; text-align: center; min-height: 48px; }
+  }
 `;
 
 export function renderLivePage(siteKey: string) {
@@ -405,16 +454,20 @@ const LIVE_SCRIPT = String.raw`
     } else {
       tbody.innerHTML = state.checkins.map(function (c, i) {
         var src = c.source || 'not_found';
+        var tog = function (act, label, on, time) {
+          return '<label class="chk tog"><input type="checkbox" data-act="' + act + '" data-i="' + i + '"' + (on ? ' checked' : '') + ' />' +
+            '<span class="lbl">' + label + '</span>' + (time ? '<span class="t">' + esc(time) + '</span>' : '') + '</label>';
+        };
         return '<tr data-call="' + esc(c.callsign) + '"' + (c.out_at ? ' class="out"' : '') + '>' +
-          '<td>' + (i + 1) + '</td>' +
-          '<td class="call">' + esc(c.callsign) + '</td>' +
-          '<td><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" /></td>' +
-          '<td><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
-          '<td><label class="chk"><input type="checkbox" data-act="echolink" data-i="' + i + '"' + (c.echolink ? ' checked' : '') + ' /></label></td>' +
-          '<td><label class="chk"><input type="checkbox" data-act="in" data-i="' + i + '"' + (c.in_at ? ' checked' : '') + ' /></label><span class="t">' + esc(fmtTime(c.in_at)) + '</span></td>' +
-          '<td><label class="chk"><input type="checkbox" data-act="out" data-i="' + i + '"' + (c.out_at ? ' checked' : '') + ' /></label><span class="t">' + esc(fmtTime(c.out_at)) + '</span></td>' +
-          '<td><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Traffic, comments" /></td>' +
-          '<td><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove">&times;</button></td>' +
+          '<td class="c-pos">' + (i + 1) + '</td>' +
+          '<td class="c-call call"><span class="pos-m">' + (i + 1) + '.</span> ' + esc(c.callsign) + '</td>' +
+          '<td class="c-name"><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" aria-label="Name for ' + esc(c.callsign) + '" /></td>' +
+          '<td class="c-src"><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
+          '<td class="c-el">' + tog('echolink', 'EchoLink', c.echolink, '') + '</td>' +
+          '<td class="c-in">' + tog('in', 'In', !!c.in_at, fmtTime(c.in_at)) + '</td>' +
+          '<td class="c-out">' + tog('out', 'Out', !!c.out_at, fmtTime(c.out_at)) + '</td>' +
+          '<td class="c-notes"><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Traffic, comments" aria-label="Notes for ' + esc(c.callsign) + '" /></td>' +
+          '<td class="c-x"><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove ' + esc(c.callsign) + '" aria-label="Remove ' + esc(c.callsign) + '">&times;</button></td>' +
         '</tr>';
       }).join('');
     }
