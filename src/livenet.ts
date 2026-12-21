@@ -1,12 +1,12 @@
 // src/livenet.ts
 //
-// Listeners can follow the net as it happens.
+// Anyone can follow the net as it happens.
 //   POST /api/live/push    net control's /live page sends the whole log as it changes
-//   GET  /api/live/watch   WebSocket for listeners (Durable Object, hibernation API)
+//   GET  /api/live/watch   WebSocket for followers (Durable Object, hibernation API)
 //   GET  /api/live/now     the same snapshot as JSON, for anything that can't hold a socket
-//   GET  /watch            the public page listeners keep open
+//   GET  /watch            the public page followers keep open
 //
-// One Durable Object ("karc") holds the net on the air. KARC runs one net at a time, so listeners
+// One Durable Object ("karc") holds the net on the air. KARC runs one net at a time, so followers
 // get one fixed link. The first push of a net claims the object (Turnstile-checked when a secret is
 // set) and gets back a key; later pushes need that key, so nobody else can write to a live net.
 // Another net can take over once the current one has ended or has been quiet for TAKEOVER_MS.
@@ -30,7 +30,7 @@ export type WatchCheckin = {
   done: boolean; // net control has gone back to this comment/announcement
 };
 
-/** What listeners see. No notes, comments or submission id: those stay with net control. */
+/** What followers see. No notes, comments or submission id: those stay with net control. */
 export type WatchSnapshot = {
   status: "idle" | "live" | "closed" | "ended";
   net_date: string | null;
@@ -158,7 +158,7 @@ export class LiveNet extends DurableObject {
     return { ok: true, key: useKey, watchers: this.watchers() };
   }
 
-  /** Called after /live/submit saves the net: listeners see it closed, with its log number. */
+  /** Called after /live/submit saves the net: followers see it closed, with its log number. */
   async finish(uid: string, netId: number | null) {
     const cur = await this.current();
     if (!cur || cur.uid !== uid) return false;
@@ -200,7 +200,7 @@ export class LiveNet extends DurableObject {
   }
 
   async webSocketMessage() {
-    // Listeners only listen; "ping" is answered by the auto-response above
+    // Followers only receive; "ping" is answered by the auto-response above
   }
 
   async webSocketClose(ws: WebSocket, code: number) {
@@ -253,7 +253,7 @@ export function renderWatchPage() {
     <div class="card live">
       <div class="live-hero">
         <div>
-          <div class="eyebrow">Listen along</div>
+          <div class="eyebrow">Follow along</div>
           <h1 id="w_title">KARC net</h1>
           <p class="muted" id="w_sub">Check-ins show up here as net control logs them. No need to reload.</p>
         </div>
@@ -300,7 +300,7 @@ const WATCH_SCRIPT = String.raw`
     }
     $('w_title').textContent = 'KARC net' + (net.net_date ? ', ' + longDate(net.net_date) : '');
     $('w_sub').textContent = net.status === 'ended'
-      ? 'This net is closed and its log is saved. Thanks for listening.'
+      ? 'This net is closed and its log is saved. Thanks for following along.'
       : 'Check-ins show up here as net control logs them. No need to reload.';
 
     var list = net.checkins || [];
