@@ -2,7 +2,7 @@
 
 import * as Sentry from "@sentry/cloudflare";
 import {
-  LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
+  CHECKIN_TYPE_LABEL, LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
 } from "./live";
 
 export interface Env {
@@ -532,15 +532,14 @@ function liveEmail(s: LiveSubmission, id: number | null) {
   const fmt = (iso: string | null) => iso
     ? new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", timeZone: "America/New_York", timeZoneName: "short" }).format(new Date(iso))
     : "—";
-  const checkedIn = s.checkins.filter((c) => c.in_at);
+  const checkedIn = s.checkins;
   const rows = s.checkins.map((c, i) => `
-    <tr${c.in_at ? "" : ` style="color:#888"`}>
+    <tr>
       <td style="padding:6px;border:1px solid #ddd;">${i + 1}</td>
       <td style="padding:6px;border:1px solid #ddd;"><strong>${escapeHtml(c.callsign)}</strong></td>
       <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.name ?? "")}${c.source === "member" ? " (member)" : ""}</td>
       <td style="padding:6px;border:1px solid #ddd;">${c.echolink ? "EchoLink" : ""}</td>
-      <td style="padding:6px;border:1px solid #ddd;">${c.in_at ? "In" : "not checked in"}${c.out_at ? ", out early" : ""}</td>
-      <td style="padding:6px;border:1px solid #ddd;">${c.has_comments ? "Yes" : ""}</td>
+      <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(CHECKIN_TYPE_LABEL[c.checkin_type])}</td>
       <td style="padding:6px;border:1px solid #ddd;">${escapeHtml(c.notes ?? "")}</td>
     </tr>`).join("");
   return {
@@ -552,8 +551,8 @@ function liveEmail(s: LiveSubmission, id: number | null) {
          <strong>Start / End:</strong> ${escapeHtml(fmt(s.start_time))} – ${escapeHtml(fmt(s.end_time))}<br/>
          <strong>Check-ins:</strong> ${checkedIn.length} (${checkedIn.filter((c) => c.echolink).length} on EchoLink)</p>
       <table style="border-collapse:collapse;border:1px solid #ddd;">
-        <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Mode</th><th>In / Out</th><th>Comments</th><th>Notes</th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="7" style="padding:6px;">No check-ins.</td></tr>`}</tbody>
+        <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Mode</th><th>Said</th><th>Notes</th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="6" style="padding:6px;">No check-ins.</td></tr>`}</tbody>
       </table>
       <p><strong>Comments:</strong><br/><pre>${escapeHtml(s.comments)}</pre></p>
       <p>View all: <a href="https://nets.w4trc.org/view">https://nets.w4trc.org/view</a>${id ? ` · This net: <a href="https://nets.w4trc.org/net/${id}">https://nets.w4trc.org/net/${id}</a>` : ""}</p>
@@ -579,7 +578,7 @@ async function handleLiveSubmitPOST(request: Request, env: Env) {
   }
 
   Sentry.setTag("net.action", "live-submit");
-  return json({ ok: true, id, duplicate, check_ins_count: s.checkins.filter((c) => c.in_at).length });
+  return json({ ok: true, id, duplicate, check_ins_count: s.checkins.length });
 }
 
 
@@ -1050,7 +1049,7 @@ async function renderNetDetail(env: Env, id: number) {
       <div style="margin-top:14px;" class="table-wrap">
         <label>Check-ins</label>
         <table>
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In / Out</th><th>Comments</th><th>Notes</th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>Said</th><th>Notes</th></tr></thead>
           <tbody>${checkins.map((c) => `
             <tr>
               <td>${escapeHtml(String(c.position ?? ""))}</td>
@@ -1058,8 +1057,7 @@ async function renderNetDetail(env: Env, id: number) {
               <td>${escapeHtml(String(c.name ?? ""))}</td>
               <td><span class="badge ${escapeHtml(String(c.lookup_source ?? ""))}">${escapeHtml(String(c.lookup_source ?? "").replace("_", " "))}</span></td>
               <td>${c.via_echolink ? "Yes" : ""}</td>
-              <td>${c.checked_in_at ? "In" : "not checked in"}${c.checked_out_at ? ", out early" : ""}</td>
-              <td>${c.has_comments ? "Yes" : ""}</td>
+              <td>${escapeHtml((CHECKIN_TYPE_LABEL as Record<string, string>)[String(c.checkin_type ?? "in_out")] ?? "")}</td>
               <td>${escapeHtml(String(c.notes ?? ""))}</td>
             </tr>`).join("")}
           </tbody>

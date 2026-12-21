@@ -26,9 +26,10 @@ function submission(overrides: Record<string, unknown> = {}) {
 		comments: 'Quiet night',
 		checkins: [
 			{ callsign: 'K4XYZ', name: 'Pat Lee', source: 'member', is_member: true, echolink: false, in_at: '2026-12-21T01:02:00.000Z', out_at: null, notes: '' },
-			{ callsign: 'KQ4EL', name: 'Eli Link', source: 'hamdb', is_member: false, echolink: true, in_at: '2026-12-21T01:05:00.000Z', out_at: '2026-12-21T01:20:00.000Z', has_comments: true, notes: 'has traffic' },
+			{ callsign: 'KQ4EL', name: 'Eli Link', source: 'hamdb', is_member: false, echolink: true, in_at: '2026-12-21T01:05:00.000Z', out_at: '2026-12-21T01:20:00.000Z', checkin_type: 'comment', notes: 'has traffic' },
 			{ callsign: 'KQ4EL', name: 'dupe', source: 'hamdb', echolink: false, in_at: '2026-12-21T01:06:00.000Z' },
-			{ callsign: 'KD4NO', name: '', source: 'not_found', echolink: false, in_at: null, out_at: null, notes: '' },
+			{ callsign: 'KD4NO', name: '', source: 'not_found', echolink: false, checkin_type: 'announcement', in_at: '2026-12-21T01:07:00.000Z', notes: '' },
+			{ callsign: 'KB4BAD', name: '', source: 'manual', echolink: false, checkin_type: 'nonsense', in_at: '2026-12-21T01:08:00.000Z' },
 		],
 		...overrides,
 	};
@@ -129,8 +130,10 @@ describe('parseLiveSubmission', () => {
 		const r = parseLiveSubmission(submission());
 		if ('error' in r) throw new Error(r.error);
 		expect(r.value.net_control_callsign).toBe('W4TRC');
-		expect(r.value.checkins.map((c) => c.callsign)).toEqual(['K4XYZ', 'KQ4EL', 'KD4NO']);
-		expect(checkinsListText(r.value.checkins)).toBe('K4XYZ Pat Lee\nKQ4EL Eli Link (EchoLink, comments, out early)');
+		expect(r.value.checkins.map((c) => [c.callsign, c.checkin_type])).toEqual([
+			['K4XYZ', 'in_out'], ['KQ4EL', 'comment'], ['KD4NO', 'announcement'], ['KB4BAD', 'in_out'],
+		]);
+		expect(checkinsListText(r.value.checkins)).toBe('K4XYZ Pat Lee\nKQ4EL Eli Link (EchoLink, comment)\nKD4NO (announcement)\nKB4BAD');
 	});
 
 	it.each([
@@ -150,20 +153,21 @@ describe('POST /live/submit', () => {
 		const res = await call('/live/submit', post('/live/submit', submission()));
 		expect(res.status).toBe(200);
 		const body = await res.json<any>();
-		expect(body).toMatchObject({ ok: true, duplicate: false, check_ins_count: 2 });
+		expect(body).toMatchObject({ ok: true, duplicate: false, check_ins_count: 4 });
 
 		const net = await env.DB.prepare('SELECT * FROM nets WHERE id = ?').bind(body.id).first<any>();
 		expect(net).toMatchObject({
 			net_date: '2026-12-20', net_control_callsign: 'W4TRC', net_control_name: 'Club Station',
-			backup_control_callsign: 'KN4ABC', backup_control_name: 'Ann Baker', check_ins_count: 2,
+			backup_control_callsign: 'KN4ABC', backup_control_name: 'Ann Baker', check_ins_count: 4,
 			start_time: '2026-12-21T01:00:00.000Z', end_time: '2026-12-21T01:45:00.000Z', comments: 'Quiet night',
 		});
 
 		const { results } = await env.DB.prepare('SELECT * FROM net_checkins WHERE net_id = ? ORDER BY position').bind(body.id).all<any>();
-		expect(results.map((r) => [r.position, r.callsign, r.via_echolink, r.is_member, r.lookup_source, !!r.checked_in_at, !!r.checked_out_at, r.has_comments])).toEqual([
-			[1, 'K4XYZ', 0, 1, 'member', true, false, 0],
-			[2, 'KQ4EL', 1, 0, 'hamdb', true, true, 1],
-			[3, 'KD4NO', 0, 0, 'not_found', false, false, 0],
+		expect(results.map((r) => [r.position, r.callsign, r.via_echolink, r.is_member, r.lookup_source, r.checkin_type])).toEqual([
+			[1, 'K4XYZ', 0, 1, 'member', 'in_out'],
+			[2, 'KQ4EL', 1, 0, 'hamdb', 'comment'],
+			[3, 'KD4NO', 0, 0, 'not_found', 'announcement'],
+			[4, 'KB4BAD', 0, 0, 'manual', 'in_out'],
 		]);
 	});
 
@@ -208,8 +212,10 @@ describe('pages', () => {
 		const html = await (await call(`/net/${id}`, { headers: { cookie: 'net_auth=1' } })).text();
 		expect(html).toContain('KQ4EL');
 		expect(html).toContain('Eli Link');
-		expect(html).toContain('not checked in');
-		expect(html).toContain('In, out early');
+		expect(html).toContain('<th>Said</th>');
+		expect(html).toContain('Comment</td>');
+		expect(html).toContain('Announcement</td>');
+		expect(html).toContain('In &amp; out</td>');
 		expect(html).not.toMatch(/\d:\d\d [AP]M<\/td>/); // no per-person times
 		expect(html).toContain('KN4ABC — Ann Baker');
 	});

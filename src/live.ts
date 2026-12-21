@@ -16,9 +16,14 @@ export type LiveCheckin = {
   echolink: boolean;
   in_at: string | null;
   out_at: string | null;
-  has_comments: boolean; // net control goes back to them for comments at the end
+  checkin_type: CheckinType;
   notes: string | null;
 };
+
+/** What a caller said when checking in: "in and out" / "no traffic", "comment", or "announcement". */
+export type CheckinType = "in_out" | "comment" | "announcement";
+export const CHECKIN_TYPES: CheckinType[] = ["in_out", "comment", "announcement"];
+export const CHECKIN_TYPE_LABEL: Record<CheckinType, string> = { in_out: "In & out", comment: "Comment", announcement: "Announcement" };
 
 export type LiveSubmission = {
   uid: string;
@@ -89,7 +94,7 @@ export function parseLiveSubmission(body: any): { error: string } | { value: Liv
       echolink: !!c?.echolink,
       in_at: isoOrNull(c?.in_at),
       out_at: isoOrNull(c?.out_at),
-      has_comments: !!c?.has_comments,
+      checkin_type: CHECKIN_TYPES.includes(c?.checkin_type) ? c.checkin_type : "in_out",
       notes: str(c?.notes, 500),
     });
   }
@@ -113,9 +118,8 @@ export function parseLiveSubmission(body: any): { error: string } | { value: Liv
 /** The plain-text list kept in nets.check_ins_list, so /view, the email and /api/nets keep working. */
 export function checkinsListText(checkins: LiveCheckin[]) {
   return checkins
-    .filter((c) => c.in_at)
     .map((c) => {
-      const tags = [c.echolink ? "EchoLink" : "", c.has_comments ? "comments" : "", c.out_at ? "out early" : ""].filter(Boolean);
+      const tags = [c.echolink ? "EchoLink" : "", c.checkin_type !== "in_out" ? CHECKIN_TYPE_LABEL[c.checkin_type].toLowerCase() : ""].filter(Boolean);
       return [c.callsign, c.name ?? "", tags.length ? `(${tags.join(", ")})` : ""].filter(Boolean).join(" ");
     })
     .join("\n");
@@ -126,7 +130,7 @@ export async function saveLiveNet(db: D1Database, s: LiveSubmission) {
   const existing = await db.prepare(`SELECT id FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<{ id: number }>();
   if (existing) return { id: existing.id, duplicate: true };
 
-  const checkedIn = s.checkins.filter((c) => c.in_at);
+  const checkedIn = s.checkins;
   const statements = [
     db.prepare(
       `INSERT INTO nets (net_date, net_control_callsign, net_control_name, check_ins_count, check_ins_list, comments,
@@ -138,10 +142,10 @@ export async function saveLiveNet(db: D1Database, s: LiveSubmission) {
     ),
     ...s.checkins.map((c, i) => db.prepare(
       `INSERT INTO net_checkins (net_id, position, callsign, name, lookup_source, is_member, via_echolink,
-                                 checked_in_at, checked_out_at, has_comments, notes)
+                                 checked_in_at, checked_out_at, checkin_type, notes)
        VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
     ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at,
-           c.has_comments ? 1 : 0, c.notes)),
+           c.checkin_type, c.notes)),
   ];
   await db.batch(statements);
 
@@ -195,10 +199,13 @@ export const LIVE_STYLES = `
   #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
   .tog .lbl, .pos-m { display:none; }
-  /* One button per check-in: tap to switch between In and Out */
-  .io { min-width: 84px; padding: 8px 14px; border-radius: 999px; font: inherit; font-weight: 800; letter-spacing: .03em; cursor: pointer; }
-  .io.in { background: #123a24; border: 1px solid #1d5d36; color: #bff3cf; }
-  .io.out { background: #3a2412; border: 1px solid #7a4a1d; color: #ffd9b0; }
+  /* In & out / Comment / Announcement: one choice per caller */
+  .seg { display:inline-flex; border:1px solid var(--border); border-radius:12px; overflow:hidden; }
+  .seg button { background:transparent; border:0; border-right:1px solid var(--border); color:var(--muted); font:inherit; font-weight:700; padding:7px 10px; cursor:pointer; white-space:nowrap; }
+  .seg button:last-child { border-right:0; }
+  .seg button.on[data-type="in_out"] { background:#123a24; color:#bff3cf; }
+  .seg button.on[data-type="comment"] { background:#3d3410; color:#ffe9a8; }
+  .seg button.on[data-type="announcement"] { background:#2b1d4d; color:#e0d2ff; }
   .goback { margin-top:10px; padding:10px 12px; border:1px solid #8a7420; background:#2a2410; border-radius:12px; color:#ffe9a8; }
   .goback button { background:transparent; border:1px solid #8a7420; color:#ffe9a8; border-radius:999px; padding:4px 10px; margin:2px 4px 2px 0; font:inherit; font-weight:700; cursor:pointer; }
   .goback button.done { opacity:.5; text-decoration:line-through; }
@@ -221,7 +228,7 @@ export const LIVE_STYLES = `
     #checkins thead { display: none; }
     #checkins tr {
       display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
-      grid-template-areas: "call call src x" "name name name name" "el io io cm" "notes notes notes notes";
+      grid-template-areas: "call call src x" "name name name name" "type type type type" "el notes notes notes";
       padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel-2);
     }
     #checkins tr.out td { opacity: 1; }
@@ -234,7 +241,7 @@ export const LIVE_STYLES = `
     .c-src { grid-area: src; align-self: center; justify-self: center; }
     .c-x { grid-area: x; justify-self: end; }
     .c-name { grid-area: name; }
-    .c-el { grid-area: el; } .c-io { grid-area: io; } .c-cm { grid-area: cm; }
+    .c-el { grid-area: el; } .c-type { grid-area: type; }
     .c-notes { grid-area: notes; }
     #checkins input.name, #checkins input.note { width: 100%; padding: 10px 12px; }
     .x { width: 44px; height: 44px; font-size: 1.3rem; }
@@ -246,8 +253,10 @@ export const LIVE_STYLES = `
     .tog { padding: 0 2px; overflow: hidden; }
     .tog:has(input:checked) { background: #123a24; border-color: #1d5d36; color: #bff3cf; }
     .c-el .tog:has(input:checked) { background: #1d2a4d; border-color: #6a7fd0; color: #dbe3ff; }
-    .io { width: 100%; min-height: 56px; font-size: 1.1rem; border-radius: 12px; }
-    .c-cm .tog:has(input:checked) { background: #3d3410; border-color: #8a7420; color: #ffe9a8; }
+    .seg { display: flex; width: 100%; }
+    .seg button { flex: 1; min-height: 52px; padding: 6px 4px; font-size: .95rem; }
+    .entry .seg { flex: 1 1 100%; }
+    .c-el .tog { min-height: 48px; }
     .tog:has(input:focus-visible) { outline: 2px solid #b0c4ff; }
     .row .btn { flex: 1 1 100%; text-align: center; min-height: 48px; }
   }
@@ -304,6 +313,9 @@ export function renderLivePage(siteKey: string) {
 
       <form class="entry" id="entry" autocomplete="off">
         <input type="text" id="new_call" placeholder="Callsign, then Enter" aria-label="Callsign checking in" autocapitalize="characters" spellcheck="false" />
+        <div class="seg" id="new_type" role="group" aria-label="What they said">
+          <button type="button" data-type="in_out" class="on">In &amp; out</button><button type="button" data-type="comment">Comment</button><button type="button" data-type="announcement">Announcement</button>
+        </div>
         <label class="chk"><input type="checkbox" id="new_echolink" /> EchoLink</label>
         <button class="btn" type="submit">Check in</button>
       </form>
@@ -313,7 +325,7 @@ export function renderLivePage(siteKey: string) {
 
       <div class="table-wrap">
         <table id="checkins">
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>In / Out</th><th>Comments</th><th>Notes</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>Said</th><th>Notes</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -328,7 +340,7 @@ export function renderLivePage(siteKey: string) {
         <button class="btn" type="button" id="submit">Submit net log</button>
         <button class="btn btn-ghost" type="button" id="reset">Clear and start a new net</button>
       </p>
-      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Check Comments for anyone you'll come back to at the end; they collect in the yellow list, and tapping a call there crosses it off.</p>
+      <p class="muted" style="margin-top:10px;">Names come from the KARC membership list first, then the FCC databases. Fix any name by typing over it. Pick In &amp; out, Comment or Announcement before pressing Check in (or tap it on the row later). Comments and announcements collect in the yellow Go back to list; tap a call there to cross it off.</p>
     </div>
     <script>${LIVE_SCRIPT}</script>
   `;
@@ -416,19 +428,27 @@ const LIVE_SCRIPT = String.raw`
     return -1;
   }
 
-  function addCheckin(raw, echolink) {
+  var TYPE_LABEL = { in_out: 'In & out', comment: 'Comment', announcement: 'Announcement' };
+  function typeSeg(type, i) {
+    return '<div class="seg" role="group" aria-label="What they said">' + ['in_out', 'comment', 'announcement'].map(function (t) {
+      return '<button type="button" data-act="type" data-type="' + t + '"' + (i == null ? '' : ' data-i="' + i + '"') + (t === type ? ' class="on"' : '') + '>' + esc(TYPE_LABEL[t]) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function addCheckin(raw, echolink, type) {
     var call = normCall(raw);
     if (!call) { message('err', '<strong>' + esc(raw) + '</strong> does not look like a callsign.'); return false; }
     var i = findRow(call);
     if (i >= 0) {
       var c = state.checkins[i];
-      if (c.out_at || !c.in_at) { c.out_at = null; c.in_at = c.in_at || new Date().toISOString(); message('ok', esc(call) + ' is back in.'); }
-      else message('ok', esc(call) + ' is already checked in (#' + (i + 1) + ').');
+      c.in_at = c.in_at || new Date().toISOString();
+      if (type && type !== 'in_out') { c.checkin_type = type; c.done = false; }
+      message('ok', esc(call) + ' is already checked in (#' + (i + 1) + ').');
       save(); render(); flash(call);
       return true;
     }
     message('', '');
-    var row = { callsign: call, name: '', source: 'pending', is_member: false, echolink: !!echolink, in_at: new Date().toISOString(), out_at: null, notes: '' };
+    var row = { callsign: call, name: '', source: 'pending', is_member: false, echolink: !!echolink, checkin_type: type || 'in_out', in_at: new Date().toISOString(), out_at: null, notes: '' };
     state.checkins.push(row);
     save(); render();
     lookup([call]).then(function (res) {
@@ -458,7 +478,7 @@ const LIVE_SCRIPT = String.raw`
   function render() {
     var tbody = $('checkins').querySelector('tbody');
     if (!state.checkins.length) {
-      tbody.innerHTML = '<tr><td colspan="9" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="muted">No check-ins yet. Type a callsign above and press Enter.</td></tr>';
     } else {
       tbody.innerHTML = state.checkins.map(function (c, i) {
         var src = c.source || 'not_found';
@@ -466,14 +486,13 @@ const LIVE_SCRIPT = String.raw`
           return '<label class="chk tog"><input type="checkbox" data-act="' + act + '" data-i="' + i + '"' + (on ? ' checked' : '') + ' />' +
             '<span class="lbl">' + label + '</span></label>';
         };
-        return '<tr data-call="' + esc(c.callsign) + '"' + (c.out_at ? ' class="out"' : '') + '>' +
+        return '<tr data-call="' + esc(c.callsign) + '">' +
           '<td class="c-pos">' + (i + 1) + '</td>' +
           '<td class="c-call call"><span class="pos-m">' + (i + 1) + '.</span> ' + esc(c.callsign) + '</td>' +
           '<td class="c-name"><input class="name" data-i="' + i + '" value="' + esc(c.name) + '" placeholder="' + (src === 'pending' ? 'Looking up...' : 'Type a name') + '" aria-label="Name for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-src"><span class="badge ' + esc(src) + '">' + esc(SOURCE_LABEL[src] || src) + '</span></td>' +
           '<td class="c-el">' + tog('echolink', 'EchoLink', c.echolink) + '</td>' +
-          '<td class="c-io"><button type="button" class="io ' + (c.out_at ? 'out' : 'in') + '" data-act="io" data-i="' + i + '" aria-label="' + esc(c.callsign) + ' is ' + (c.out_at ? 'out' : 'in') + ', tap to switch">' + (c.out_at ? 'Out' : 'In') + '</button></td>' +
-          '<td class="c-cm">' + tog('comments', 'Comments', !!c.has_comments) + '</td>' +
+          '<td class="c-type">' + typeSeg(c.checkin_type || 'in_out', i) + '</td>' +
           '<td class="c-notes"><input class="note" data-i="' + i + '" value="' + esc(c.notes) + '" placeholder="Notes" aria-label="Notes for ' + esc(c.callsign) + '" /></td>' +
           '<td class="c-x"><button class="x" type="button" data-act="remove" data-i="' + i + '" title="Remove ' + esc(c.callsign) + '" aria-label="Remove ' + esc(c.callsign) + '">&times;</button></td>' +
         '</tr>';
@@ -483,11 +502,11 @@ const LIVE_SCRIPT = String.raw`
   }
 
   function renderStats() {
-    var inCount = 0, out = 0, el = 0, members = 0;
+    var inCount = 0, el = 0, members = 0, cm = 0, an = 0;
     state.checkins.forEach(function (c) {
-      if (!c.in_at) return;
       inCount++;
-      if (c.out_at) out++;
+      if (c.checkin_type === 'comment') cm++;
+      if (c.checkin_type === 'announcement') an++;
       if (c.echolink) el++;
       if (c.source === 'member') members++;
     });
@@ -495,12 +514,13 @@ const LIVE_SCRIPT = String.raw`
       '<span class="stat"><strong>' + inCount + '</strong> checked in</span>' +
       '<span class="stat"><strong>' + members + '</strong> members</span>' +
       '<span class="stat"><strong>' + el + '</strong> on EchoLink</span>' +
-      '<span class="stat"><strong>' + out + '</strong> out early</span>';
-    // Who to go back to for comments at the end; tap a call to cross it off
-    var back = state.checkins.filter(function (c) { return c.has_comments && c.in_at; });
+      '<span class="stat"><strong>' + cm + '</strong> comments</span>' +
+      '<span class="stat"><strong>' + an + '</strong> announcements</span>';
+    // Who to go back to at the end; tap a call to cross it off
+    var back = state.checkins.filter(function (c) { return c.checkin_type === 'comment' || c.checkin_type === 'announcement'; });
     $('goback').innerHTML = back.length
-      ? '<div class="goback"><strong>Go back to for comments:</strong> ' + back.map(function (c) {
-          return '<button type="button" data-goback="' + esc(c.callsign) + '"' + (c.comments_done ? ' class="done"' : '') + '>' + esc(c.callsign) + '</button>';
+      ? '<div class="goback"><strong>Go back to:</strong> ' + back.map(function (c) {
+          return '<button type="button" data-goback="' + esc(c.callsign) + '"' + (c.done ? ' class="done"' : '') + ' title="' + esc(TYPE_LABEL[c.checkin_type]) + '">' + esc(c.callsign) + (c.checkin_type === 'announcement' ? ' (announcement)' : '') + '</button>';
         }).join('') + '</div>'
       : '';
   }
@@ -510,7 +530,7 @@ const LIVE_SCRIPT = String.raw`
     if (!call) return;
     var c = state.checkins[findRow(call)];
     if (!c) return;
-    c.comments_done = !c.comments_done;
+    c.done = !c.done;
     save(); renderStats(); flash(call);
   });
 
@@ -520,7 +540,6 @@ const LIVE_SCRIPT = String.raw`
     if (!c) return;
     var act = t.getAttribute('data-act');
     if (act === 'echolink') c.echolink = t.checked;
-    else if (act === 'comments') { c.has_comments = t.checked; c.comments_done = false; }
     else return;
     save(); render();
   });
@@ -536,12 +555,11 @@ const LIVE_SCRIPT = String.raw`
   });
   $('checkins').addEventListener('click', function (e) {
     var t = e.target;
-    if (t.getAttribute('data-act') === 'io') {
+    if (t.getAttribute('data-act') === 'type') {
       var row = state.checkins[Number(t.getAttribute('data-i'))];
       if (!row) return;
-      if (row.out_at) row.out_at = null;
-      else { row.in_at = row.in_at || new Date().toISOString(); row.out_at = new Date().toISOString(); }
-      row.in_at = row.in_at || new Date().toISOString();
+      row.checkin_type = t.getAttribute('data-type');
+      row.done = false;
       save(); render();
       return;
     }
@@ -553,6 +571,19 @@ const LIVE_SCRIPT = String.raw`
     message('ok', 'Removed ' + esc(c.callsign) + '.');
   });
 
+  // What the next caller said; goes back to "In & out" after each check-in
+  var newType = 'in_out';
+  function setNewType(t) {
+    newType = t;
+    Array.prototype.forEach.call($('new_type').querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-type') === t); });
+  }
+  $('new_type').addEventListener('click', function (e) {
+    var t = e.target.getAttribute && e.target.getAttribute('data-type');
+    if (!t) return;
+    setNewType(t);
+    $('new_call').focus();
+  });
+
   $('entry').addEventListener('submit', function (e) {
     e.preventDefault();
     var v = $('new_call').value.trim();
@@ -560,8 +591,8 @@ const LIVE_SCRIPT = String.raw`
     // Several calls at once ("K4ABC KN4XYZ") are fine too
     var calls = v.split(/[\s,;]+/).filter(Boolean);
     var ok = true;
-    calls.forEach(function (c) { ok = addCheckin(c, $('new_echolink').checked) && ok; });
-    if (ok) { $('new_call').value = ''; $('new_echolink').checked = false; }
+    calls.forEach(function (c) { ok = addCheckin(c, $('new_echolink').checked, newType) && ok; });
+    if (ok) { $('new_call').value = ''; $('new_echolink').checked = false; setNewType('in_out'); }
     $('new_call').focus();
   });
 
@@ -632,7 +663,7 @@ const LIVE_SCRIPT = String.raw`
       backup_control_name: state.bk_name || null,
       comments: state.comments || '',
       checkins: state.checkins.map(function (c) {
-        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: c.out_at, has_comments: !!c.has_comments, notes: c.notes };
+        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: null, checkin_type: c.checkin_type || 'in_out', notes: c.notes };
       }),
       turnstile: tokenEl ? tokenEl.value : null
     };
