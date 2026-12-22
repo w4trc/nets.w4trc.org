@@ -1,6 +1,7 @@
 // src/worker.ts
 
 import * as Sentry from "@sentry/cloudflare";
+import { accessEmail, isSameOrigin } from "./access";
 import { LOGO_PNG_BASE64 } from "./logo";
 import {
   CHECKIN_TYPE_LABEL, LIVE_STYLES, renderLivePage, parseLiveSubmission, saveLiveNet, handleCallsignLookup, json, type LiveSubmission,
@@ -11,7 +12,8 @@ export { LiveNet } from "./livenet";
 
 export interface Env {
   DB: D1Database;
-  ADMIN_PASSWORD: string; // secret (used for detail view)
+  ACCESS_TEAM_DOMAIN?: string; // var: Cloudflare Access team, for /signup/admin and /net/:id (see src/access.ts)
+  ACCESS_AUD?: string;    // var: AUD tag of the nets Access application
   MAIL_FROM: string;      // e.g., "W4TRC Nets <no-reply@w4trc.org>"
   MAIL_FROM_NAME: string; // (not used by Resend; kept for compatibility)
   DISTRO?: string;        // comma-separated, static in wrangler.jsonc "vars"
@@ -154,27 +156,19 @@ function intOrZero(v: unknown) { const n = Number(v); return Number.isFinite(n) 
 function escapeHtml(s: string) {
   return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c] as string));
 }
-function requireAuth(formPassword: string | undefined, env: Env) {
-  return formPassword && formPassword === env.ADMIN_PASSWORD;
+function loginNeeded() {
+  const body = `
+    <div class="card">
+      <h1>Club login needed</h1>
+      <p class="muted">This page needs a W4TRC Google login. If you signed in and still see this, that account doesn't have access.</p>
+      <p class="row">
+        <a class="btn" href="/cdn-cgi/access/logout">Sign in with another account</a>
+        <a class="btn btn-ghost" href="/view">Net History</a>
+      </p>
+    </div>`;
+  return new Response(HTML(body), { status: 403, headers: PRIVATE_HTML });
 }
-function hasAuthCookie(request: Request) {
-  const cookie = request.headers.get("cookie") || "";
-  return /net_auth=1/.test(cookie);
-}
-function authCookie() {
-  // 30-minute session cookie for detail pages
-  return `net_auth=1; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Lax`;
-}
-function hasSignupAdminCookie(request: Request) {
-  const cookie = request.headers.get("cookie") || "";
-  return /signup_admin=1/.test(cookie);
-}
-function signupAdminCookie() {
-  return `signup_admin=1; Max-Age=1800; Path=/; Secure; HttpOnly; SameSite=Lax`;
-}
-function clearSignupAdminCookie() {
-  return `signup_admin=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`;
-}
+const PRIVATE_HTML = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" };
 
 type NetRole = "primary" | "backup";
 type NetSignupRecord = {
@@ -563,7 +557,7 @@ async function handleSubmitGET(env?: Env) {
 
         <button class="btn" type="submit">Save</button>
       </form>
-      <p class="muted" style="margin-top:10px;">After submission, totals are on <a href="/view">/view</a>. Full check-ins & comments remain passcode-protected on per-entry pages.</p>
+      <p class="muted" style="margin-top:10px;">After submission, totals are on <a href="/view">/view</a>. Full check-ins & comments are on per-entry pages, which need a club Google login.</p>
       <p class="row">
         <a class="btn btn-ghost" href="/signup">Net Sign Up</a>
       </p>
@@ -757,7 +751,7 @@ async function handleSubmitPOST(request: Request, env: Env) {
       <p>
         <a class="btn" href="/submit">Submit another</a>
         &nbsp; <a class="btn btn-ghost" href="/view">Go to View</a>
-        ${lastRowId ? `&nbsp; <a class="btn btn-ghost" href="/net/${lastRowId}">View this entry (passcode required)</a>` : ``}
+        ${lastRowId ? `&nbsp; <a class="btn btn-ghost" href="/net/${lastRowId}">View this entry (club login required)</a>` : ``}
       </p>
     </div>`;
 
@@ -939,22 +933,8 @@ async function handleSignupAdminGET(request: Request, env: Env) {
   const err = textOrUndefined(url.searchParams.get("err"));
   const ok = textOrUndefined(url.searchParams.get("ok"));
 
-  if (!hasSignupAdminCookie(request)) {
-    const body = `
-      <div class="card">
-        <h1>Signup Admin</h1>
-        <p class="muted">Enter admin passcode to manage net signups.</p>
-        ${err ? `<div class="err"><strong>Access denied.</strong> ${escapeHtml(err)}</div>` : ""}
-        <form method="post" action="/signup/admin/login">
-          <label for="password">Passcode *</label>
-          <input id="password" name="password" type="password" required />
-          <button class="btn" type="submit">Log In</button>
-          <a class="btn btn-ghost" href="/signup">Back to Schedule</a>
-        </form>
-      </div>
-    `;
-    return new Response(HTML(body), { headers: { "content-type": "text/html; charset=utf-8" } });
-  }
+  const email = await accessEmail(request, env);
+  if (!email) return loginNeeded();
 
   const { results } = await env.DB.prepare(
     `SELECT id, net_date, role, operator_name, operator_email, operator_callsign, created_at
@@ -984,7 +964,7 @@ async function handleSignupAdminGET(request: Request, env: Env) {
   const body = `
     <div class="card">
       <h1>Signup Admin</h1>
-      <p class="muted">Manage net signup registrations.</p>
+      <p class="muted">Manage net signup registrations. Signed in as ${escapeHtml(email)}.</p>
       ${ok ? `<div class="ok"><strong>Success.</strong> ${escapeHtml(ok)}</div>` : ""}
       ${err ? `<div class="err"><strong>Error.</strong> ${escapeHtml(err)}</div>` : ""}
       <table>
@@ -1002,34 +982,17 @@ async function handleSignupAdminGET(request: Request, env: Env) {
         <tbody>${rows || `<tr><td colspan="7">No signups yet.</td></tr>`}</tbody>
       </table>
       <p class="row">
-        <form method="post" action="/signup/admin/logout">
-          <button class="btn btn-ghost" type="submit">Log Out</button>
-        </form>
+        <a class="btn btn-ghost" href="/cdn-cgi/access/logout">Log Out</a>
         <a class="btn btn-ghost" href="/signup">Back to Schedule</a>
       </p>
     </div>
   `;
-  return new Response(HTML(body), { headers: { "content-type": "text/html; charset=utf-8" } });
-}
-
-async function handleSignupAdminLoginPOST(request: Request, env: Env) {
-  const form = await request.formData();
-  const password = textOrUndefined(form.get("password"));
-  if (!requireAuth(password, env)) return redirect("/signup/admin?err=Invalid+passcode");
-
-  const res = redirect("/signup/admin");
-  res.headers.append("set-cookie", signupAdminCookie());
-  return res;
-}
-
-async function handleSignupAdminLogoutPOST() {
-  const res = redirect("/signup/admin");
-  res.headers.append("set-cookie", clearSignupAdminCookie());
-  return res;
+  return new Response(HTML(body), { headers: PRIVATE_HTML });
 }
 
 async function handleSignupAdminDeletePOST(request: Request, env: Env) {
-  if (!hasSignupAdminCookie(request)) return redirect("/signup/admin?err=Not+authorized");
+  if (!(await accessEmail(request, env))) return loginNeeded();
+  if (!isSameOrigin(request)) return new Response("Bad Origin", { status: 403 });
 
   const form = await request.formData();
   const idRaw = textOrUndefined(form.get("id"));
@@ -1080,7 +1043,7 @@ async function handleView(env: Env, request: Request) {
   const body = `
     <div class="card">
       <h1>W4TRC Nets — History</h1>
-      <p class="muted">Click a date to view full details. Comments are visible on detail pages only (requires passcode once per session).</p>
+      <p class="muted">Click a date to view full details. Comments are visible on detail pages only (requires a club Google login).</p>
       ${partialNotice}
       <table>
         <thead><tr><th>Date</th><th>Control (Call)</th><th>Control (Name)</th><th># Check-ins</th></tr></thead>
@@ -1094,35 +1057,10 @@ async function handleView(env: Env, request: Request) {
   return new Response(HTML(body), { headers: { 'content-type': 'text/html; charset=utf-8' } });
 }
 
-/* ----- Per-net detail (protected by passcode once per session) ----- */
+/* ----- Per-net detail (club Google login, see src/access.ts) ----- */
 async function handleNetDetailGET(request: Request, env: Env, id: number) {
-  if (!hasAuthCookie(request)) {
-    const body = `
-      <div class="card">
-        <h1>View Net Details</h1>
-        <p class="muted">Enter the passcode to view check-ins and comments for this entry.</p>
-        <form method="post" action="/net/${id}">
-          <label for="password">Passcode *</label>
-          <input id="password" name="password" type="password" required />
-          <button class="btn" type="submit">View Details</button>
-          <a class="btn btn-ghost" href="/view">Back to list</a>
-        </form>
-      </div>`;
-    return new Response(HTML(body), { headers: { 'content-type': 'text/html; charset=utf-8' } });
-  }
+  if (!(await accessEmail(request, env))) return loginNeeded();
   return await renderNetDetail(env, id);
-}
-
-async function handleNetDetailPOST(request: Request, env: Env, id: number) {
-  const form = await request.formData();
-  const password = textOrUndefined(form.get('password'));
-  if (!requireAuth(password, env)) {
-    const body = `<div class="card err"><strong>Access denied.</strong> Invalid passcode.</div>`;
-    return new Response(HTML(body), { status: 401, headers: { 'content-type': 'text/html; charset=utf-8' } });
-  }
-  const res = await renderNetDetail(env, id);
-  res.headers.append('set-cookie', authCookie());
-  return res;
 }
 
 async function renderNetDetail(env: Env, id: number) {
@@ -1214,7 +1152,7 @@ async function renderNetDetail(env: Env, id: number) {
       </p>
     </div>
   `;
-  return new Response(HTML(body), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  return new Response(HTML(body), { headers: PRIVATE_HTML });
 }
 
 /* ----- JSON endpoints for Hugo / analysis ----- */
@@ -1344,20 +1282,17 @@ export default Sentry.withSentry(
           return handleSignupNotifyUpcoming(request, env);
         }
         if (pathname === "/signup/admin" && request.method === "GET") return handleSignupAdminGET(request, env);
-        if (pathname === "/signup/admin/login" && request.method === "POST") return handleSignupAdminLoginPOST(request, env);
-        if (pathname === "/signup/admin/logout" && request.method === "POST") return handleSignupAdminLogoutPOST();
         if (pathname === "/signup/admin/delete" && request.method === "POST") return handleSignupAdminDeletePOST(request, env);
 
         if (pathname === "/view" && request.method === "GET") return handleView(env, request);
 
-        // Per-net detail: /net/:id (GET to prompt/login or show; POST to authenticate)
+        // Per-net detail: /net/:id (behind Cloudflare Access)
         if (pathname.startsWith("/net/")) {
           const idStr = pathname.slice("/net/".length).trim();
           const id = Number(idStr);
           if (!Number.isFinite(id) || id <= 0) return new Response("Bad ID", { status: 400 });
 
           if (request.method === "GET") return handleNetDetailGET(request, env, id);
-          if (request.method === "POST") return handleNetDetailPOST(request, env, id);
         }
 
         if (pathname === "/api/stats" && request.method === "GET") return handleApiStats(env);

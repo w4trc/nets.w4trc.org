@@ -17,6 +17,7 @@
     "wrangler": "^4.43.0"
   },
   "dependencies": {
-    "@sentry/cloudflare": "^10.21.0"
+    "@sentry/cloudflare": "^10.21.0",
+    "jose": "^6.3.1"
   }
 }

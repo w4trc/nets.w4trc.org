@@ -45,7 +45,6 @@ Net control's `/live` page sends the log to `/api/live/push` as it changes. A Du
 These must be added as secrets — never put them in `wrangler.jsonc`.
 
 ```bash
-wrangler secret put ADMIN_PASSWORD          # password for /view detail pages
 wrangler secret put RESEND_API_KEY          # Resend API key for outbound email
 wrangler secret put TURNSTILE_SECRET_KEY    # Cloudflare Turnstile private key
 wrangler secret put SIGNUP_NOTIFY_TOKEN     # shared secret for /signup/notify/upcoming
@@ -67,6 +66,8 @@ Non-secret config already in `wrangler.jsonc`:
 | `MAIL_PROVIDER` | `resend` | Mail backend |
 | `MAIL_FROM` | `W4TRC Nets <no-reply@w4trc.org>` | Must use a domain verified in Resend |
 | `TURNSTILE_SITE_KEY` | `0x4AAAAAAB73shYt-jPMhXXB` | Public Turnstile key |
+| `ACCESS_TEAM_DOMAIN` | `w4trc.cloudflareaccess.com` | Cloudflare Access team for officer pages |
+| `ACCESS_AUD` | | AUD tag of the nets Access application; empty closes the officer pages |
 | `SENTRY_ENVIRONMENT` | `production` | |
 | `SENTRY_RELEASE` | `nets-w4trc-org@1.0.0` | |
 | `MEMBERSHIP_LOOKUP_URL` | `https://members.w4trc.org/api/nets/resolve` | Callsign lookups for `/live`; empty turns it off |
@@ -111,17 +112,14 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 | GET | `/api/live/defaults?date=` | Net control and backup signed up for a date |
 | GET | `/submit` | Net log submission form |
 | POST | `/submit` | Submit net log |
-| GET | `/view` | Net log list (requires auth) |
-| GET | `/view?id=<n>` | Net log detail (requires auth) |
-| POST | `/view?id=<n>` | Edit/delete net log detail (requires auth) |
+| GET | `/view` | Net log list |
+| GET | `/net/<id>` | Net log detail with check-ins and comments (club Google login) |
 | GET | `/signup` | Upcoming signup schedule |
 | GET | `/signup/new` | Signup form |
 | POST | `/signup/new` | Submit signup |
 | GET/POST | `/signup/notify/upcoming` | Send upcoming schedule email (token-protected) |
-| GET | `/signup/admin` | Signup admin panel (requires auth) |
-| POST | `/signup/admin/login` | Signup admin login |
-| POST | `/signup/admin/logout` | Signup admin logout |
-| POST | `/signup/admin/delete` | Delete a signup |
+| GET | `/signup/admin` | Signup admin panel (club Google login) |
+| POST | `/signup/admin/delete` | Delete a signup (club Google login) |
 | GET | `/api/stats` | JSON stats |
 | GET | `/api/nets` | JSON net log list |
 
@@ -129,8 +127,7 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 
 ## Authentication
 
-- **Net log detail / admin view:** Uses `ADMIN_PASSWORD` secret. Session cookie `net_auth=1` lasts 30 minutes.
-- **Signup admin:** Separate cookie `signup_admin=1`, same password.
+- **Net log detail (`/net/<id>`) and signup admin (`/signup/admin`):** Cloudflare Access with the club's Google login. The Access application must cover the paths `net` and `signup/admin` on `nets.w4trc.org`, and nothing else, so the public pages stay open. Its policy decides who gets in. The Worker also checks the Access token (`src/access.ts`), so these pages stay closed without it, including in `wrangler dev`; tests sign their own tokens.
 - **Signup notify endpoint:** Bearer token or `?token=` query param matching `SIGNUP_NOTIFY_TOKEN`.
 
 ---
@@ -141,12 +138,14 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 src/
   worker.ts         # Routes, HTML, handlers, email, DB
   live.ts           # Live check-in logger page, validation and save
+  access.ts         # Checks the Cloudflare Access token on officer pages
   lookup.ts         # Callsign name lookups and cache
 migrations/
   0001_init.sql     # D1 schema (nets table + index)
   0002_net_signups.sql
   0003_live_checkins.sql
 test/
+  access.spec.ts    # Officer pages: who gets in
   live.spec.ts      # Vitest tests (migrations applied by test/apply-migrations.ts)
 public/             # Static assets (if any)
 wrangler.jsonc      # Wrangler config (bindings, vars)

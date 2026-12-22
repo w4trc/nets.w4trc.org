@@ -2,6 +2,7 @@ import { env, createExecutionContext, waitOnExecutionContext } from 'cloudflare:
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src/worker';
 import { lookupCallsigns, normalizeLookupCallsign, tidyName } from '../src/lookup';
+import { accessEnv, accessToken, mockAccessKeys } from './token';
 import { parseLiveSubmission, checkinsListText } from '../src/live';
 
 const BASE = 'https://nets.w4trc.org';
@@ -219,7 +220,9 @@ describe('pages', () => {
 
 	it('shows check-ins on the net detail page', async () => {
 		const { id } = await (await call('/live/submit', post('/live/submit', submission()))).json<any>();
-		const html = await (await call(`/net/${id}`, { headers: { cookie: 'net_auth=1' } })).text();
+		vi.restoreAllMocks();
+		await mockAccessKeys();
+		const html = await (await call(`/net/${id}`, { headers: { 'cf-access-jwt-assertion': await accessToken() } }, accessEnv)).text();
 		expect(html).toContain('KQ4EL');
 		expect(html).toContain('Eli Link');
 		expect(html).toContain('<th>Said</th>');
