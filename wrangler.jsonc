@@ -34,6 +34,10 @@
 		"MAIL_PROVIDER": "resend",
     	"MAIL_FROM": "W4TRC Nets <no-reply@w4trc.org>", // use a domain you verified in Resend
 		"TURNSTILE_SITE_KEY": "0x4AAAAAAB73shYt-jPMhXXB",
+		// Cloudflare Access (club Google login) for /signup/admin and /net/:id. While either is empty, both pages are closed.
+		// ACCESS_AUD is the Application Audience (AUD) tag of the nets application in Zero Trust.
+		"ACCESS_TEAM_DOMAIN": "w4trc.cloudflareaccess.com",
+		"ACCESS_AUD": "b428c0fad9a60202cb9e048bf2de41c4b834f74237e3f16c603f5dbdc5cf28df",
 		"SENTRY_ENVIRONMENT": "production",
 		"SENTRY_RELEASE": "nets-w4trc-org@1.0.0",
 		// Callsign lookups for /live; also needs the NETS_LOOKUP_TOKEN secret (same value as on the membership worker)
