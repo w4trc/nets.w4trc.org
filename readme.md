@@ -22,7 +22,7 @@ npm install
 # Local dev server (Wrangler)
 npm run dev
 
-# Deploy to Cloudflare
+# Deploy to Cloudflare by hand (merging to master deploys on its own)
 npm run deploy
 
 # Run tests
@@ -67,7 +67,7 @@ Non-secret config already in `wrangler.jsonc`:
 | `MAIL_FROM` | `W4TRC Nets <no-reply@w4trc.org>` | Must use a domain verified in Resend |
 | `TURNSTILE_SITE_KEY` | `0x4AAAAAAB73shYt-jPMhXXB` | Public Turnstile key |
 | `ACCESS_TEAM_DOMAIN` | `w4trc.cloudflareaccess.com` | Cloudflare Access team for officer pages |
-| `ACCESS_AUD` | | AUD tag of the nets Access application; empty closes the officer pages |
+| `ACCESS_AUD` | (set in `wrangler.jsonc`) | AUD tag of the nets Access application; empty closes the officer pages |
 | `SENTRY_ENVIRONMENT` | `production` | |
 | `SENTRY_RELEASE` | `nets-w4trc-org@1.0.0` | |
 | `MEMBERSHIP_LOOKUP_URL` | `https://members.w4trc.org/api/nets/resolve` | Callsign lookups for `/live`; empty turns it off |
@@ -83,20 +83,22 @@ Database ID: `f24a2ef6-a6d7-4042-92fe-1649fb093dd0`
 
 ```bash
 # Local (dev)
-wrangler d1 execute w4trc_netlogs --local --file=migrations/0001_init.sql
+wrangler d1 migrations apply w4trc_netlogs --local
 
-# Production
-wrangler d1 execute w4trc_netlogs --file=migrations/0001_init.sql
+# Production (run before merging code that needs the new migration)
+wrangler d1 migrations apply w4trc_netlogs --remote
 ```
 
-Production tracks applied migrations in the `d1_migrations` table (0001–0003 are applied), so new ones go in
-with `wrangler d1 migrations apply w4trc_netlogs --remote`, which skips what's already there. `0003_live_checkins.sql`
-adds start/end times, backup net control, `net_checkins` and `callsign_cache`. Tests apply all of them automatically.
+Production tracks applied migrations in the `d1_migrations` table (0001–0004 are applied), so the command
+above skips what's already there. `0003_live_checkins.sql` adds start/end times, backup net control, `net_checkins` and
+`callsign_cache`; `0004_checkin_type.sql` adds the check-in type. Tests apply all of them automatically.
 
 ### Query production DB
 
+Without `--remote`, Wrangler reads the local copy instead.
+
 ```bash
-wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_date DESC LIMIT 10;"
+wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER BY net_date DESC LIMIT 10;"
 ```
 
 ---
@@ -110,6 +112,10 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 | POST | `/live/submit` | Save a live net log (JSON, Turnstile-protected) |
 | GET | `/api/callsign?calls=` | Name lookups for up to 10 callsigns (cache → membership → QRZ → HamDB → callook) |
 | GET | `/api/live/defaults?date=` | Net control and backup signed up for a date |
+| GET | `/watch` | Follow live page for listeners |
+| POST | `/api/live/push` | Net control's page sends log changes here |
+| GET | `/api/live/now` | The net on the air, as JSON |
+| GET | `/api/live/watch` | WebSocket that feeds `/watch` |
 | GET | `/submit` | Net log submission form |
 | POST | `/submit` | Submit net log |
 | GET | `/view` | Net log list |
@@ -122,6 +128,7 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 | POST | `/signup/admin/delete` | Delete a signup (club Google login) |
 | GET | `/api/stats` | JSON stats |
 | GET | `/api/nets` | JSON net log list |
+| GET | `/api/upcoming` | Next net's date, net control and backup, as plain text |
 
 ---
 
@@ -138,16 +145,19 @@ wrangler d1 execute w4trc_netlogs --command="SELECT * FROM nets ORDER BY net_dat
 src/
   worker.ts         # Routes, HTML, handlers, email, DB
   live.ts           # Live check-in logger page, validation and save
+  livenet.ts        # Durable Object behind /watch
   access.ts         # Checks the Cloudflare Access token on officer pages
   lookup.ts         # Callsign name lookups and cache
+  logo.ts           # Club logo served at /logo.png
 migrations/
   0001_init.sql     # D1 schema (nets table + index)
   0002_net_signups.sql
   0003_live_checkins.sql
+  0004_checkin_type.sql
 test/
   access.spec.ts    # Officer pages: who gets in
-  live.spec.ts      # Vitest tests (migrations applied by test/apply-migrations.ts)
-public/             # Static assets (if any)
+  live.spec.ts      # Live logger (migrations applied by test/apply-migrations.ts)
+  livenet.spec.ts   # Follow live
 wrangler.jsonc      # Wrangler config (bindings, vars)
 ```
 
