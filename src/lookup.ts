@@ -39,13 +39,12 @@ const CACHE_TTL_MS: Record<string, number> = {
   callook: 30 * DAY_MS,
 };
 
-/** Upper-case a callsign and drop portable indicators (K1ABC/P, VE3/K1ABC → the longest part). */
+/** Upper-case a callsign and drop portable indicators (K1ABC/P, K1ABC/MOBILE, VE3/K1ABC → the longest part that is a callsign). */
 export function normalizeLookupCallsign(raw: string): string | null {
-  const parts = String(raw || "").toUpperCase().trim().split("/");
-  const base = parts.reduce((a, b) => (b.length > a.length ? b : a), "");
-  const call = base.replace(/[^A-Z0-9]/g, "");
-  if (call.length < 3 || call.length > 7 || !/\d/.test(call) || !/[A-Z]/.test(call)) return null;
-  return call;
+  const calls = String(raw || "").toUpperCase().split("/")
+    .map((part) => part.replace(/[^A-Z0-9]/g, ""))
+    .filter((part) => part.length >= 3 && part.length <= 7 && /\d/.test(part) && /[A-Z]/.test(part));
+  return calls.length ? calls.reduce((a, b) => (b.length > a.length ? b : a)) : null;
 }
 
 /** "JOHN Q DOE" → "John Q Doe"; keeps names that already have mixed case. */

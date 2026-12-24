@@ -36,7 +36,7 @@ npm run cf-typegen
 
 ## Follow live (/watch)
 
-Net control's `/live` page sends the log to `/api/live/push` as it changes. A Durable Object (`LiveNet`, `src/livenet.ts`, SQLite-backed so it runs on the free plan) keeps the net on the air and passes each change to followers on `/watch` over a WebSocket (hibernation API). `/api/live/now` returns the same thing as JSON. The first push of a net takes the Turnstile check and gets a key; later pushes need it. Followers see names, callsigns and what each caller said, never notes or comments. Submit still saves to D1 as before and marks the Follow live page closed. The page goes back to "no net" 6 hours after the last change.
+Net control's `/live` page sends the log to `/api/live/push` as it changes. A Durable Object (`LiveNet`, `src/livenet.ts`, SQLite-backed so it runs on the free plan) keeps the net on the air and passes each change to followers on `/watch` over a WebSocket (hibernation API). `/api/live/now` returns the same thing as JSON. The first push of a net takes the Turnstile check and sets a key made by net control's browser; later pushes need it. Followers see names, callsigns and what each caller said, never notes or comments. Submit still saves to D1 as before and marks the Follow live page closed. The page goes back to "no net" 6 hours after the last change.
 
 ---
 
@@ -110,7 +110,7 @@ wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER B
 | GET | `/` | Home / landing page |
 | GET | `/live` | Live check-in logger for net control (autosaves in the browser) |
 | POST | `/live/submit` | Save a live net log (JSON, Turnstile-protected). Sending the same net again updates it |
-| GET | `/api/callsign?calls=` | Name lookups for up to 10 callsigns (cache → membership → QRZ → HamDB → callook) |
+| GET | `/api/callsign?calls=` | Name lookups for up to 10 callsigns (cache → membership → QRZ → HamDB → callook), 30 requests a minute per visitor |
 | GET | `/api/live/defaults?date=` | Net control and backup signed up for a date |
 | GET | `/watch` | Follow live page for listeners |
 | POST | `/api/live/push` | Net control's page sends log changes here |
@@ -122,12 +122,12 @@ wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER B
 | GET | `/net/<id>` | Net log detail with check-ins and comments (club Google login) |
 | GET | `/signup` | Upcoming signup schedule |
 | GET | `/signup/new` | Signup form |
-| POST | `/signup/new` | Submit signup |
+| POST | `/signup/new` | Submit signup (Turnstile-protected, dates on the schedule only) |
 | GET/POST | `/signup/notify/upcoming` | Send upcoming schedule email (token-protected) |
 | GET | `/signup/admin` | Signup admin panel (club Google login) |
 | POST | `/signup/admin/delete` | Delete a signup (club Google login) |
 | GET | `/api/stats` | JSON stats |
-| GET | `/api/nets` | JSON net log list |
+| GET | `/api/nets` | JSON net list: date, net control and count (who checked in needs a club login) |
 | GET | `/api/upcoming` | Next net's date, net control and backup, as plain text |
 
 ---
@@ -135,7 +135,7 @@ wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER B
 ## Authentication
 
 - **Net log detail (`/net/<id>`) and signup admin (`/signup/admin`):** Cloudflare Access with the club's Google login. The Access application must cover the paths `net` and `signup/admin` on `nets.w4trc.org`, and nothing else, so the public pages stay open. Its policy decides who gets in. The Worker also checks the Access token (`src/access.ts`), so these pages stay closed without it, including in `wrangler dev`; tests sign their own tokens.
-- **Signup notify endpoint:** Bearer token or `?token=` query param matching `SIGNUP_NOTIFY_TOKEN`.
+- **Signup notify endpoint:** Bearer token or `?key=` query param matching `SIGNUP_NOTIFY_TOKEN`.
 
 ---
 
@@ -161,6 +161,7 @@ test/
   live.spec.ts      # Live logger (migrations applied by test/apply-migrations.ts)
   livenet.spec.ts   # Follow live
   urgent.spec.ts    # Dates, saving twice, email failures, error reports
+  review.spec.ts    # Sign-ups, public data, Follow live keys, page structure
 wrangler.jsonc      # Wrangler config (bindings, vars)
 ```
 
