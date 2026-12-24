@@ -6,6 +6,7 @@
 //   GET  /api/live/defaults    who is signed up as net control / backup for a date
 //   POST /live/submit          saves the net to `nets` and each check-in to `net_checkins`
 
+import { isNetDate } from "./dates";
 import { lookupCallsigns, normalizeLookupCallsign, tidyName, type LookupEnv } from "./lookup";
 
 export type LiveCheckin = {
@@ -61,7 +62,7 @@ export function parseLiveSubmission(body: any): { error: string } | { value: Liv
   if (!uid || !/^[A-Za-z0-9-]{8,64}$/.test(uid)) return { error: "Missing submission id; reload the page" };
 
   const net_date = str(body.net_date, 10);
-  if (!net_date || !/^\d{4}-\d{2}-\d{2}$/.test(net_date)) return { error: "Net date is required" };
+  if (!isNetDate(net_date)) return { error: "Net date is required" };
 
   const ncCall = normalizeLookupCallsign(str(body.net_control_callsign) ?? "");
   const ncName = str(body.net_control_name);
@@ -125,32 +126,78 @@ export function checkinsListText(checkins: LiveCheckin[]) {
     .join("\n");
 }
 
-/** Insert the net and its check-ins in one transaction. Returns the nets row id and whether it already existed. */
-export async function saveLiveNet(db: D1Database, s: LiveSubmission) {
-  const existing = await db.prepare(`SELECT id FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<{ id: number }>();
-  if (existing) return { id: existing.id, duplicate: true };
+type SavedNet = { id: number | null; duplicate: boolean; changed: boolean };
 
-  const checkedIn = s.checkins;
-  const statements = [
+function checkinInserts(db: D1Database, s: LiveSubmission) {
+  return s.checkins.map((c, i) => db.prepare(
+    `INSERT INTO net_checkins (net_id, position, callsign, name, lookup_source, is_member, via_echolink,
+                               checked_in_at, checked_out_at, checkin_type, notes)
+     VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+  ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at, c.checkin_type, c.notes));
+}
+
+/**
+ * Submit pressed again for a net that is already saved. Net control may never have seen the first answer and
+ * kept logging, so what they send now replaces what was stored. `changed` is false for a plain double tap.
+ */
+async function updateLiveNet(db: D1Database, s: LiveSubmission): Promise<SavedNet | null> {
+  const net = await db.prepare(`SELECT * FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<Record<string, any>>();
+  if (!net) return null;
+  const { results } = await db.prepare(`SELECT * FROM net_checkins WHERE net_id = ?1 ORDER BY position`).bind(net.id).all<Record<string, any>>();
+
+  const before = JSON.stringify([
+    net.net_date, net.net_control_callsign, net.net_control_name, net.start_time, net.end_time,
+    net.backup_control_callsign, net.backup_control_name, net.comments,
+    results.map((c) => [c.callsign, c.name, !!c.via_echolink, c.checkin_type, c.notes]),
+  ]);
+  const after = JSON.stringify([
+    s.net_date, s.net_control_callsign, s.net_control_name, s.start_time, s.end_time,
+    s.backup_control_callsign, s.backup_control_name, s.comments,
+    s.checkins.map((c) => [c.callsign, c.name, c.echolink, c.checkin_type, c.notes]),
+  ]);
+  if (before === after) return { id: net.id, duplicate: true, changed: false };
+
+  await db.batch([
     db.prepare(
-      `INSERT INTO nets (net_date, net_control_callsign, net_control_name, check_ins_count, check_ins_list, comments,
-                         start_time, end_time, backup_control_callsign, backup_control_name, submission_uid)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+      `UPDATE nets SET net_date = ?2, net_control_callsign = ?3, net_control_name = ?4, check_ins_count = ?5, check_ins_list = ?6,
+                       comments = ?7, start_time = ?8, end_time = ?9, backup_control_callsign = ?10, backup_control_name = ?11
+       WHERE submission_uid = ?1`
     ).bind(
-      s.net_date, s.net_control_callsign, s.net_control_name, checkedIn.length, checkinsListText(s.checkins), s.comments,
-      s.start_time, s.end_time, s.backup_control_callsign, s.backup_control_name, s.uid
+      s.uid, s.net_date, s.net_control_callsign, s.net_control_name, s.checkins.length, checkinsListText(s.checkins),
+      s.comments, s.start_time, s.end_time, s.backup_control_callsign, s.backup_control_name
     ),
-    ...s.checkins.map((c, i) => db.prepare(
-      `INSERT INTO net_checkins (net_id, position, callsign, name, lookup_source, is_member, via_echolink,
-                                 checked_in_at, checked_out_at, checkin_type, notes)
-       VALUES ((SELECT id FROM nets WHERE submission_uid = ?1), ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
-    ).bind(s.uid, i + 1, c.callsign, c.name, c.source, c.is_member ? 1 : 0, c.echolink ? 1 : 0, c.in_at, c.out_at,
-           c.checkin_type, c.notes)),
-  ];
-  await db.batch(statements);
+    db.prepare(`DELETE FROM net_checkins WHERE net_id = ?1`).bind(net.id),
+    ...checkinInserts(db, s),
+  ]);
+  return { id: net.id, duplicate: true, changed: true };
+}
+
+/** Save the net and its check-ins in one transaction. Sending the same net again updates it instead of adding a second one. */
+export async function saveLiveNet(db: D1Database, s: LiveSubmission): Promise<SavedNet> {
+  const existing = await updateLiveNet(db, s);
+  if (existing) return existing;
+
+  try {
+    await db.batch([
+      db.prepare(
+        `INSERT INTO nets (net_date, net_control_callsign, net_control_name, check_ins_count, check_ins_list, comments,
+                           start_time, end_time, backup_control_callsign, backup_control_name, submission_uid)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+      ).bind(
+        s.net_date, s.net_control_callsign, s.net_control_name, s.checkins.length, checkinsListText(s.checkins), s.comments,
+        s.start_time, s.end_time, s.backup_control_callsign, s.backup_control_name, s.uid
+      ),
+      ...checkinInserts(db, s),
+    ]);
+  } catch (err) {
+    // Two saves of one net at the same moment: the other one got in first
+    const other = await updateLiveNet(db, s);
+    if (other) return other;
+    throw err;
+  }
 
   const row = await db.prepare(`SELECT id FROM nets WHERE submission_uid = ?1`).bind(s.uid).first<{ id: number }>();
-  return { id: row?.id ?? null, duplicate: false };
+  return { id: row?.id ?? null, duplicate: false, changed: true };
 }
 
 export async function handleCallsignLookup(request: Request, env: LookupEnv) {
@@ -445,13 +492,27 @@ const LIVE_SCRIPT = String.raw`
     try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); return s && s.uid ? s : null; } catch (e) { return null; }
   }
   function store() {
+    state.saved_at = Date.now();
     try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
   }
   function save() { store(); schedulePush(); }
 
+  /* ---- a log left over from an earlier day ---- */
+  var oldLog = false;    // a log with check-ins or times that nobody touched for 12 hours
+  var askingOld = false; // net control still has to say what to do with it
+  function isEmptyLog() { return !state.checkins.length && !state.start_hm && !state.end_hm && !String(state.comments || '').trim(); }
+  function dayOf(ms) { var d = new Date(ms); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  // True when nothing was logged and the page was last used on another day: start over with today's date
+  function isYesterdaysBlank() { return isEmptyLog() && (state.saved_at ? dayOf(state.saved_at) : state.net_date) < today(); }
+  function isLeftOver() {
+    return !isEmptyLog() && (state.saved_at ? Date.now() - state.saved_at > 12 * 3600000 : state.net_date < today());
+  }
+  if (isYesterdaysBlank()) state = fresh();
+  else if (isLeftOver()) oldLog = askingOld = true;
+
   /* ---- Follow live page: send the log to /watch as it changes (see src/livenet.ts) ---- */
   var pushTimer = null, pushing = false, pushAgain = false, watchers = 0, shareNote = '';
-  function wantsLive() { return state.share !== false && !!(state.start_hm || state.checkins.length); }
+  function wantsLive() { return !askingOld && state.share !== false && !!(state.start_hm || state.checkins.length); }
   function schedulePush(delay) {
     clearTimeout(pushTimer);
     pushTimer = setTimeout(pushNow, delay == null ? 400 : delay);
@@ -480,6 +541,7 @@ const LIVE_SCRIPT = String.raw`
   // ended: tell followers this net is over (unshared, or cleared without submitting)
   function pushNow(ended) {
     var forUid = state.uid;
+    if (askingOld) return Promise.resolve();
     var off = ended === true || !wantsLive();
     if (off && !state.live_key) { shareStatus(); return Promise.resolve(); }
     if (pushing && ended !== true) { pushAgain = true; return Promise.resolve(); }
@@ -526,10 +588,14 @@ const LIVE_SCRIPT = String.raw`
 
   /* ---- lookups ---- */
   function lookup(calls) {
-    return fetch('/api/callsign?calls=' + encodeURIComponent(calls.join(',')))
+    // A lookup that hangs counts as not found; net control can type the name
+    var stop = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (stop) stop.abort(); }, 15000);
+    return fetch('/api/callsign?calls=' + encodeURIComponent(calls.join(',')), stop ? { signal: stop.signal } : {})
       .then(function (r) { return r.ok ? r.json() : { results: [] }; })
       .then(function (d) { return d.results || []; })
-      .catch(function () { return []; });
+      .catch(function () { return []; })
+      .then(function (res) { clearTimeout(timer); return res; });
   }
 
   function lookupOperator(field) {
@@ -579,20 +645,32 @@ const LIVE_SCRIPT = String.raw`
     var row = { callsign: call, name: '', source: 'pending', is_member: false, echolink: !!echolink, checkin_type: type || 'in_out', in_at: new Date().toISOString(), out_at: null, notes: '' };
     state.checkins.push(row);
     save(); render();
-    lookup([call]).then(function (res) {
-      var r = res[0];
-      var idx = findRow(call);
-      if (idx < 0) return;
-      var c = state.checkins[idx];
-      if (r) {
-        c.source = r.source; c.is_member = !!r.is_member;
-        if (r.name && !c.name) c.name = r.name;
-      } else if (c.source === 'pending') {
-        c.source = 'not_found';
-      }
-      save(); render();
-    });
+    lookupRows([call]);
     return true;
+  }
+
+  // Look names up for rows already in the list, up to 10 at a time
+  function lookupRows(calls) {
+    if (calls.length > 10) { lookupRows(calls.slice(10)); calls = calls.slice(0, 10); }
+    return lookup(calls).then(function (res) {
+      calls.forEach(function (call) {
+        var idx = findRow(call);
+        if (idx < 0) return;
+        var c = state.checkins[idx];
+        var r = res.filter(function (x) { return x.callsign === call; })[0];
+        if (r) {
+          c.source = r.source === 'not_found' && c.name ? 'manual' : r.source; c.is_member = !!r.is_member;
+          if (r.name && !c.name) c.name = r.name;
+        } else if (c.source === 'pending') {
+          c.source = c.name ? 'manual' : 'not_found';
+        }
+        paintRow(idx);
+      });
+      save(); renderStats();
+    });
+  }
+  function pendingCalls() {
+    return state.checkins.filter(function (c) { return c.source === 'pending'; }).map(function (c) { return c.callsign; });
   }
 
   function flash(call) {
@@ -627,6 +705,23 @@ const LIVE_SCRIPT = String.raw`
       }).join('');
     }
     renderStats();
+  }
+
+  // Bring one row up to date without rebuilding the table, so whoever is typing in it keeps their place
+  function paintRow(i) {
+    var c = state.checkins[i], tr = $('checkins').querySelectorAll('tbody tr')[i];
+    if (!c || !tr) return;
+    var src = c.source || 'not_found';
+    var name = tr.querySelector('input.name');
+    if (name.value !== (c.name || '')) name.value = c.name || '';
+    name.placeholder = src === 'pending' ? 'Looking up...' : 'Type a name';
+    var badge = tr.querySelector('.badge');
+    badge.className = 'badge ' + src;
+    badge.textContent = SOURCE_LABEL[src] || src;
+    tr.querySelector('[data-act="echolink"]').checked = !!c.echolink;
+    Array.prototype.forEach.call(tr.querySelectorAll('[data-act="type"]'), function (b) {
+      b.classList.toggle('on', b.getAttribute('data-type') === (c.checkin_type || 'in_out'));
+    });
   }
 
   function renderStats() {
@@ -669,7 +764,7 @@ const LIVE_SCRIPT = String.raw`
     var act = t.getAttribute('data-act');
     if (act === 'echolink') c.echolink = t.checked;
     else return;
-    save(); render();
+    save(); renderStats();
   });
   $('checkins').addEventListener('input', function (e) {
     var t = e.target, i = Number(t.getAttribute('data-i'));
@@ -677,7 +772,7 @@ const LIVE_SCRIPT = String.raw`
     if (!c) return;
     if (t.classList.contains('name')) {
       c.name = t.value;
-      if (c.source === 'not_found' || c.source === 'pending') c.source = t.value.trim() ? 'manual' : c.source;
+      if (c.source === 'not_found' || c.source === 'pending') { c.source = t.value.trim() ? 'manual' : c.source; paintRow(i); }
     } else if (t.classList.contains('note')) c.notes = t.value;
     save(); renderStats();
   });
@@ -688,7 +783,7 @@ const LIVE_SCRIPT = String.raw`
       if (!row) return;
       row.checkin_type = t.getAttribute('data-type');
       row.done = false;
-      save(); render();
+      save(); paintRow(Number(t.getAttribute('data-i'))); renderStats();
       return;
     }
     if (t.getAttribute('data-act') !== 'remove') return;
@@ -716,6 +811,7 @@ const LIVE_SCRIPT = String.raw`
     e.preventDefault();
     var v = $('new_call').value.trim();
     if (!v) return;
+    if (askingOld) { askAboutOldLog(); return; }
     // Several calls at once ("K4ABC KN4XYZ") are fine too
     var calls = v.split(/[\s,;]+/).filter(Boolean);
     var ok = true;
@@ -743,6 +839,7 @@ const LIVE_SCRIPT = String.raw`
   $('bk_call').addEventListener('change', function () { lookupOperator('bk'); });
 
   $('start_now').addEventListener('click', function () {
+    if (askingOld) { askAboutOldLog(); return; }
     state.start_hm = nowHM(); $('start_time').value = state.start_hm; save();
     $('new_call').focus();
   });
@@ -751,16 +848,19 @@ const LIVE_SCRIPT = String.raw`
   });
 
   // Fill net control and backup from the signup schedule when this net has none yet
-  if (!state.nc_call && !state.bk_call) {
+  function fillOperators() {
+    if (state.nc_call || state.bk_call) return;
+    var forDate = state.net_date;
     fetch('/api/live/defaults?date=' + encodeURIComponent(state.net_date))
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (!d || state.nc_call || state.bk_call) return;
+        if (!d || state.net_date !== forDate || state.nc_call || state.bk_call) return;
         if (d.primary) { $('nc_call').value = d.primary.callsign; if (!state.nc_name) { state.nc_name = d.primary.name; $('nc_name').value = d.primary.name; } lookupOperator('nc'); }
         if (d.backup) { $('bk_call').value = d.backup.callsign; if (!state.bk_name) { state.bk_name = d.backup.name; $('bk_name').value = d.backup.name; } lookupOperator('bk'); }
       })
       .catch(function () {});
   }
+  fillOperators();
 
   /* ---- submit ---- */
   var submitting = false;
@@ -770,9 +870,20 @@ const LIVE_SCRIPT = String.raw`
     state.bk_call = $('bk_call').value.trim() ? (normCall($('bk_call').value) || $('bk_call').value.trim()) : '';
     save();
     if (!state.nc_call || !state.nc_name.trim()) { message('err', '<strong>Net control callsign and name are required.</strong>'); $('nc_call').focus(); return; }
-    if (state.checkins.some(function (c) { return c.source === 'pending'; })) { message('err', 'Still looking up a callsign. Try again in a moment.'); return; }
-    if (!state.end_hm) { state.end_hm = nowHM(); $('end_time').value = state.end_hm; save(); }
+    if (!state.end_hm && !oldLog) { state.end_hm = nowHM(); $('end_time').value = state.end_hm; save(); }
 
+    submitting = true;
+    $('submit').disabled = true;
+    $('submit').textContent = 'Saving...';
+    // Give names still being looked up a few seconds, then save without them
+    var waited = 0;
+    (function whenReady() {
+      if (pendingCalls().length && waited < 5000) { waited += 250; setTimeout(whenReady, 250); return; }
+      sendLog();
+    })();
+  });
+
+  function sendLog() {
     var tokenEl = document.querySelector('[name="cf-turnstile-response"]');
     var payload = {
       uid: state.uid,
@@ -785,13 +896,10 @@ const LIVE_SCRIPT = String.raw`
       backup_control_name: state.bk_name || null,
       comments: state.comments || '',
       checkins: state.checkins.map(function (c) {
-        return { callsign: c.callsign, name: c.name, source: c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: null, checkin_type: c.checkin_type || 'in_out', notes: c.notes };
+        return { callsign: c.callsign, name: c.name, source: c.source === 'pending' ? 'not_found' : c.source, is_member: c.is_member, echolink: c.echolink, in_at: c.in_at, out_at: null, checkin_type: c.checkin_type || 'in_out', notes: c.notes };
       }),
       turnstile: tokenEl ? tokenEl.value : null
     };
-    submitting = true;
-    $('submit').disabled = true;
-    $('submit').textContent = 'Saving...';
     fetch('/live/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) })
       .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Server error (' + r.status + ')' }; }); })
       .then(function (d) {
@@ -799,8 +907,8 @@ const LIVE_SCRIPT = String.raw`
         localStorage.removeItem(KEY);
         var kept = state;
         state = fresh();
-        shareNote = ''; watchers = 0;
-        message('ok', '<strong>Saved!</strong> ' + d.check_ins_count + ' check-ins for ' + esc(kept.net_date) + ' are in the net log. <a href="/view">View history</a>' + (d.id ? ' &middot; <a href="/net/' + d.id + '">This net</a>' : '') + '. The form is clear for the next net.');
+        shareNote = ''; watchers = 0; oldLog = askingOld = false;
+        message(d.mailed === false ? 'err' : 'ok', '<strong>Saved!</strong> ' + d.check_ins_count + ' check-ins for ' + esc(kept.net_date) + ' are in the net log. <a href="/view">View history</a>' + (d.id ? ' &middot; <a href="/net/' + d.id + '">This net</a>' : '') + '. The form is clear for the next net.' + (d.mailed === false ? ' <strong>The report email didn\'t go out.</strong> The net is saved, so don\'t send it again. Please let netcontrol@w4trc.org know.' : ''));
         resetForm();
       })
       .catch(function (err) {
@@ -808,7 +916,7 @@ const LIVE_SCRIPT = String.raw`
         if (window.turnstile) try { turnstile.reset(); } catch (e) {}
       })
       .then(function () { submitting = false; $('submit').disabled = false; $('submit').textContent = 'Submit net log'; });
-  });
+  }
 
   function resetForm() {
     ['net_date', 'start_time', 'end_time', 'nc_call', 'nc_name', 'bk_call', 'bk_name', 'comments'].forEach(function (id) { $(id).value = ''; });
@@ -821,16 +929,38 @@ const LIVE_SCRIPT = String.raw`
 
   $('reset').addEventListener('click', function () {
     if (state.checkins.length && !confirm('Clear this net log without submitting it?')) return;
-    if (state.live_key) pushNow(true);
-    state = fresh(); shareNote = ''; watchers = 0; message('', ''); resetForm();
+    startOver();
   });
+  function startOver() {
+    if (state.live_key) pushNow(true);
+    state = fresh(); shareNote = ''; watchers = 0; oldLog = askingOld = false; message('', ''); resetForm();
+    fillOperators();
+  }
+
+  function askAboutOldLog() {
+    var n = state.checkins.length;
+    message('err', '<strong>This log is from ' + esc(state.net_date) + ' and was never submitted.</strong> It has ' + n + ' check-in' + (n === 1 ? '' : 's') + '. ' +
+      '<div class="row"><button class="btn" type="button" id="old_keep">Finish that log</button><button class="btn btn-ghost" type="button" id="old_drop">Discard it and start a new net</button></div>');
+    $('old_keep').addEventListener('click', function () {
+      // Finishing paperwork, not a net on the air: keep it off the Follow live page
+      askingOld = false; state.share = false; state.live_key = ''; $('share_live').checked = false;
+      store(); shareStatus();
+      message('ok', 'Finish the log for ' + esc(state.net_date) + ' and press Submit. It is not shared on Follow live. Check Net End before you submit.');
+    });
+    $('old_drop').addEventListener('click', function () {
+      if (confirm('Discard the log from ' + state.net_date + '? It was never submitted.')) startOver();
+    });
+    $('old_keep').focus();
+  }
 
   // On-air indicator: running clock from Net Start until Net End
   function updateOnAir() {
     var el = $('onair'), start = toIso(state.net_date, state.start_hm), end = toIso(state.net_date, state.end_hm);
     if (start && end && end < start) end = new Date(Date.parse(end) + 86400000).toISOString();
     var label = 'Not started', clock = '', cls = 'onair';
-    if (start && !end) {
+    if (oldLog) {
+      label = 'Not submitted';
+    } else if (start && !end) {
       var secs = Math.max(0, Math.floor((Date.now() - Date.parse(start)) / 1000));
       var h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60, sec = secs % 60;
       clock = (h ? h + ':' : '') + String(m).padStart(h ? 2 : 1, '0') + ':' + String(sec).padStart(2, '0');
@@ -851,6 +981,17 @@ const LIVE_SCRIPT = String.raw`
   if (wantsLive()) schedulePush(1500); // catch the Follow live page up after a reload
 
   render();
+  // A reload cuts lookups off, and a bad connection leaves them not found: try those again
+  var unnamed = state.checkins.filter(function (c) { return !c.name && (c.source === 'pending' || c.source === 'not_found'); }).map(function (c) { return c.callsign; });
+  if (unnamed.length) lookupRows(unnamed);
+  // A tab left open since an earlier day moves on to today by itself
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState !== 'visible' || submitting || askingOld) return;
+    if (isYesterdaysBlank()) { state = fresh(); message('', ''); resetForm(); fillOperators(); }
+    else if (!oldLog && isLeftOver()) { oldLog = askingOld = true; updateOnAir(); askAboutOldLog(); }
+  });
+
+  if (askingOld) { askAboutOldLog(); return; }
   if (state.checkins.length) message('ok', 'Picked up where you left off: ' + state.checkins.length + ' check-ins from this browser.');
   $('new_call').focus();
 })();
