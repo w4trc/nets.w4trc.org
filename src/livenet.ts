@@ -13,6 +13,7 @@
 // Submit still saves to D1 exactly as before; the object only carries the live view.
 
 import { DurableObject } from "cloudflare:workers";
+import { isNetDate } from "./dates";
 import { CHECKIN_TYPES, MAX_CHECKINS, type CheckinType } from "./live";
 import { normalizeLookupCallsign, tidyName } from "./lookup";
 
@@ -65,7 +66,7 @@ function operator(call: unknown, name: unknown) {
 /** Turn what the /live page sent into the public snapshot. Lenient: a net in progress can have blanks. */
 export function parseWatchState(body: any, now = new Date()): WatchSnapshot {
   const s = body && typeof body === "object" ? body : {};
-  const net_date = /^\d{4}-\d{2}-\d{2}$/.test(String(s.net_date ?? "")) ? String(s.net_date) : null;
+  const net_date = isNetDate(s.net_date) ? s.net_date : null;
   const start_time = isoOrNull(s.start_time);
   const end_time = isoOrNull(s.end_time);
 
@@ -138,19 +139,25 @@ export class LiveNet extends DurableObject {
     this.broadcast({ type: "net", net: snapshot, watchers: this.watchers(except) }, except);
   }
 
-  /** The /live page's update. `checked` says the worker has done the human check for a first push. */
-  async push(uid: string, key: string | null, checked: boolean, snapshot: WatchSnapshot): Promise<PushResult> {
+  /**
+   * The /live page's update. `checked` says the worker has done the human check for a first push.
+   * `claimKey` is the key the page would like for this net. The page makes it up before its first push, so it
+   * still holds the right key if the answer to that push never arrives.
+   */
+  async push(uid: string, key: string | null, claimKey: string | null, checked: boolean, snapshot: WatchSnapshot): Promise<PushResult> {
     const cur = await this.current();
     const now = Date.now();
     let useKey: string;
     if (cur && cur.uid === uid) {
-      if (key !== cur.key) return { ok: false, reason: "bad_key" };
+      if (key !== cur.key && claimKey !== cur.key) return { ok: false, reason: "bad_key" };
       useKey = cur.key;
+      // An update that was still on its way when the log was submitted must not reopen the net
+      if (cur.snapshot.net_id !== null) return { ok: true, key: useKey, watchers: this.watchers() };
     } else {
       const free = !cur || cur.snapshot.status === "ended" || now - cur.last_push > TAKEOVER_MS;
       if (!free) return { ok: false, reason: "busy" };
       if (!checked) return { ok: false, reason: "needs_check" };
-      useKey = randomKey();
+      useKey = claimKey ?? randomKey();
     }
     await this.ctx.storage.put<Stored>("net", { uid, key: useKey, last_push: now, snapshot });
     await this.ctx.storage.setAlarm(now + CLEAR_AFTER_MS);
@@ -257,10 +264,11 @@ export function renderWatchPage() {
           <h1 id="w_title">KARC net</h1>
           <p class="muted" id="w_sub">Check-ins show up here as net control logs them. No need to reload.</p>
         </div>
-        <div class="onair" id="onair" role="status"><span class="dot"></span><span id="onair_label">Connecting</span><span class="clock" id="onair_clock"></span></div>
+        <div class="onair" id="onair"><span class="dot"></span><span id="onair_label" role="status">Connecting</span><span class="clock" id="onair_clock"></span></div>
       </div>
 
       <div id="w_body"></div>
+      <div id="w_say" class="sr-only" role="status"></div>
       <p class="conn" id="conn"><span class="live-dot"></span><span id="conn_text">Connecting...</span></p>
     </div>
     <script>${WATCH_SCRIPT}</script>
@@ -313,9 +321,11 @@ const WATCH_SCRIPT = String.raw`
     });
     var firstRender = seen === null;
     var nowSeen = {};
+    var arrived = [];
     var rows = list.map(function (c, i) {
       nowSeen[c.callsign] = true;
       var isNew = !firstRender && !seen[c.callsign];
+      if (isNew) arrived.push(c.callsign + (c.name ? ', ' + c.name : ''));
       var tags = '';
       if (c.is_member) tags += '<span class="tag member">Member</span>';
       if (c.echolink) tags += '<span class="tag el">EchoLink</span>';
@@ -328,6 +338,8 @@ const WATCH_SCRIPT = String.raw`
       '</li>';
     });
     seen = nowSeen;
+    // The list is redrawn on every change, so screen readers hear only who is new
+    if (arrived.length) $('w_say').textContent = 'Checked in: ' + arrived.join('; ');
 
     body.innerHTML =
       '<div class="ops">' +
@@ -342,7 +354,7 @@ const WATCH_SCRIPT = String.raw`
         '<div class="stat s-cm"><strong>' + cm + '</strong>Comments</div>' +
         '<div class="stat s-an"><strong>' + an + '</strong>Announce</div>' +
       '</div>' +
-      (rows.length ? '<ol class="watch-list" aria-live="polite">' + rows.join('') + '</ol>'
+      (rows.length ? '<ol class="watch-list" aria-label="Check-ins">' + rows.join('') + '</ol>'
                    : '<p class="muted" style="margin-top:16px;">No check-ins yet. Net control has opened the log.</p>');
     updateOnAir();
   }
@@ -364,7 +376,7 @@ const WATCH_SCRIPT = String.raw`
       }
     }
     el.className = cls;
-    $('onair_label').textContent = label;
+    if ($('onair_label').textContent !== label) $('onair_label').textContent = label; // a change is read aloud
     $('onair_clock').textContent = clock;
   }
 
