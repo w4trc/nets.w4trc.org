@@ -109,7 +109,7 @@ wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER B
 |--------|------|-------------|
 | GET | `/` | Home / landing page |
 | GET | `/live` | Live check-in logger for net control (autosaves in the browser) |
-| POST | `/live/submit` | Save a live net log (JSON, Turnstile-protected) |
+| POST | `/live/submit` | Save a live net log (JSON, Turnstile-protected). Sending the same net again updates it |
 | GET | `/api/callsign?calls=` | Name lookups for up to 10 callsigns (cache → membership → QRZ → HamDB → callook) |
 | GET | `/api/live/defaults?date=` | Net control and backup signed up for a date |
 | GET | `/watch` | Follow live page for listeners |
@@ -148,6 +148,8 @@ src/
   livenet.ts        # Durable Object behind /watch
   access.ts         # Checks the Cloudflare Access token on officer pages
   lookup.ts         # Callsign name lookups and cache
+  dates.ts          # Net dates and "today" in Kingsport time
+  privacy.ts        # Takes private details out of Sentry reports
   logo.ts           # Club logo served at /logo.png
 migrations/
   0001_init.sql     # D1 schema (nets table + index)
@@ -158,6 +160,7 @@ test/
   access.spec.ts    # Officer pages: who gets in
   live.spec.ts      # Live logger (migrations applied by test/apply-migrations.ts)
   livenet.spec.ts   # Follow live
+  urgent.spec.ts    # Dates, saving twice, email failures, error reports
 wrangler.jsonc      # Wrangler config (bindings, vars)
 ```
 
