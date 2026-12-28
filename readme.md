@@ -40,6 +40,25 @@ Net control's `/live` page sends the log to `/api/live/push` as it changes. A Du
 
 ---
 
+## Net posts (TryPost)
+
+A cron trigger runs every hour and posts about the next net through [TryPost](https://trypost.it) (`src/announce.ts`). Times are Kingsport time.
+
+| When | Net control signed up | Primary still open |
+|------|-----------------------|--------------------|
+| 3 days before, noon | nothing | Discord: net control needed |
+| Day before, 10am | Facebook and Discord: net announcement | Discord: last call |
+| Day of the net, 3pm to 7pm | announcement, if it hasn't gone out | Facebook: announcement without a name; Discord: asks once more |
+
+- The roster is read again every hour, so someone who signs up after the last call is announced the same day.
+- Each post is recorded in `net_announcements` first, so it goes out once. If TryPost refuses it or is down, it's tried again the next hour. After a timeout it isn't, since it may have gone out (status `unknown`). Failures go to Sentry.
+- Dates in `SKIPPED_DATES` get no posts.
+- Facebook posts use callsigns only. Discord posts include names.
+- `/signup/admin/posts` (club Google login) previews the posts and lists what was sent.
+- To turn it off, delete the `TRYPOST_API_KEY` secret. To turn off one platform, empty its account ID.
+
+---
+
 ## Secrets (set via Wrangler)
 
 These must be added as secrets — never put them in `wrangler.jsonc`.
@@ -50,6 +69,7 @@ wrangler secret put TURNSTILE_SECRET_KEY    # Cloudflare Turnstile private key
 wrangler secret put SIGNUP_NOTIFY_TOKEN     # shared secret for /signup/notify/upcoming
 wrangler secret put SENTRY_DSN              # Sentry DSN (optional)
 wrangler secret put NETS_LOOKUP_TOKEN       # /live callsign lookups against members.w4trc.org (same value as on that worker)
+wrangler secret put TRYPOST_API_KEY         # TryPost API key for net posts; without it nothing is posted
 wrangler secret put QRZ_USERNAME            # optional: QRZ XML lookups (needs a QRZ XML subscription)
 wrangler secret put QRZ_PASSWORD            # optional
 ```
@@ -71,6 +91,11 @@ Non-secret config already in `wrangler.jsonc`:
 | `SENTRY_ENVIRONMENT` | `production` | |
 | `SENTRY_RELEASE` | `nets-w4trc-org@1.0.0` | |
 | `MEMBERSHIP_LOOKUP_URL` | `https://members.w4trc.org/api/nets/resolve` | Callsign lookups for `/live`; empty turns it off |
+| `TRYPOST_URL` | `https://post.joshuacarmack.com` | TryPost server for net posts |
+| `TRYPOST_FACEBOOK_ACCOUNT_ID` | (empty) | From `GET /api/social-accounts`; empty turns Facebook off |
+| `TRYPOST_DISCORD_ACCOUNT_ID` | (empty) | Same; empty turns Discord off |
+| `TRYPOST_DISCORD_CHANNEL_ID` | (empty) | From `GET /api/social-accounts/<id>/channels` |
+| `NET_TIME`, `NET_FREQUENCY` | `8:30 PM`, `146.970 MHz (-), PL 123.0` | Used in the posts |
 
 ---
 
@@ -89,9 +114,10 @@ wrangler d1 migrations apply w4trc_netlogs --local
 wrangler d1 migrations apply w4trc_netlogs --remote
 ```
 
-Production tracks applied migrations in the `d1_migrations` table (0001–0004 are applied), so the command
+Production tracks applied migrations in the `d1_migrations` table (0001–0004 are applied; 0005 is new), so the command
 above skips what's already there. `0003_live_checkins.sql` adds start/end times, backup net control, `net_checkins` and
-`callsign_cache`; `0004_checkin_type.sql` adds the check-in type. Tests apply all of them automatically.
+`callsign_cache`; `0004_checkin_type.sql` adds the check-in type;
+`0005_net_announcements.sql` records posts sent to TryPost. Tests apply all of them automatically.
 
 ### Query production DB
 
@@ -126,6 +152,7 @@ wrangler d1 execute w4trc_netlogs --remote --command="SELECT * FROM nets ORDER B
 | GET/POST | `/signup/notify/upcoming` | Send upcoming schedule email (token-protected) |
 | GET | `/signup/admin` | Signup admin panel (club Google login) |
 | POST | `/signup/admin/delete` | Delete a signup (club Google login) |
+| GET | `/signup/admin/posts` | Net post previews and history (club Google login) |
 | GET | `/api/stats` | JSON stats |
 | GET | `/api/nets` | JSON net log list |
 | GET | `/api/upcoming` | Next net's date, net control and backup, as plain text |
@@ -146,6 +173,7 @@ src/
   worker.ts         # Routes, HTML, handlers, email, DB
   live.ts           # Live check-in logger page, validation and save
   livenet.ts        # Durable Object behind /watch
+  announce.ts       # Net posts through TryPost
   access.ts         # Checks the Cloudflare Access token on officer pages
   lookup.ts         # Callsign name lookups and cache
   logo.ts           # Club logo served at /logo.png
@@ -154,7 +182,9 @@ migrations/
   0002_net_signups.sql
   0003_live_checkins.sql
   0004_checkin_type.sql
+  0005_net_announcements.sql
 test/
+  announce.spec.ts  # Net posts: schedule, wording, duplicates, failures
   access.spec.ts    # Officer pages: who gets in
   live.spec.ts      # Live logger (migrations applied by test/apply-migrations.ts)
   livenet.spec.ts   # Follow live
