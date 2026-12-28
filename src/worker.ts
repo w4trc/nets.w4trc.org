@@ -8,9 +8,11 @@ import {
 } from "./live";
 import { LIVE_NET_NAME, WATCH_STYLES, renderWatchPage, parseWatchState, type LiveNet } from "./livenet";
 
+import { announcementText, localNow, runAnnouncements, type AnnounceEnv, type Roster } from "./announce";
+
 export { LiveNet } from "./livenet";
 
-export interface Env {
+export interface Env extends AnnounceEnv {
   DB: D1Database;
   ACCESS_TEAM_DOMAIN?: string; // var: Cloudflare Access team, for /signup/admin and /net/:id (see src/access.ts)
   ACCESS_AUD?: string;    // var: AUD tag of the nets Access application
@@ -1207,6 +1209,56 @@ async function handleApiNets(env: Env, request: Request) {
   });
 }
 
+/* ----- Net posts through TryPost (src/announce.ts) ----- */
+async function nextNetRoster(env: Env, now: Date): Promise<Roster | null> {
+  const weekday = await inferNetWeekday(env);
+  // From yesterday in UTC, so tonight's net still counts after midnight UTC
+  const { date: today } = localNow(now);
+  const netDate = buildScheduleDates(weekday, new Date(now.getTime() - 24 * 3600 * 1000), 15, 5).find((d) => d >= today);
+  if (!netDate) return null;
+  const byDateAndRole = await loadSignupAssignmentsForDates(env, [netDate]);
+  const pick = (role: NetRole) => resolveRecurringOverride(netDate, role, weekday) ?? byDateAndRole.get(`${netDate}:${role}`);
+  return { netDate, primary: pick("primary"), backup: pick("backup") };
+}
+
+async function announceNets(env: Env, now: Date) {
+  if (!env.TRYPOST_API_KEY) return; // posting is off
+  const roster = await nextNetRoster(env, now);
+  if (!roster) return;
+  const { errors } = await runAnnouncements(env, roster, now);
+  for (const error of errors) {
+    console.error(`Net post failed: ${error}`);
+    Sentry.captureException(new Error(`Net post failed: ${error}`));
+  }
+}
+
+// Officers only: how the posts for the next net would read, and what was sent
+async function handlePostsAdminGET(request: Request, env: Env) {
+  if (!(await accessEmail(request, env))) return loginNeeded();
+  const roster = await nextNetRoster(env, new Date());
+  const { results } = await env.DB.prepare(
+    `SELECT net_date, kind, target, status, created_at FROM net_announcements ORDER BY id DESC LIMIT 20`
+  ).all<{ net_date: string; kind: string; target: string; status: string; created_at: string }>();
+  const preview = (title: string, text: string) => `<h3>${title}</h3><p class="mono">${escapeHtml(text)}</p>`;
+  const previews = !roster ? "<p>No upcoming net.</p>" : [
+    preview("Facebook: announcement", announcementText(env, "announce", "facebook", roster, false)),
+    preview("Discord: announcement", announcementText(env, "announce", "discord", roster, false)),
+    preview("Discord: net control needed", announcementText(env, "call", "discord", { ...roster, primary: undefined }, false)),
+  ].join("");
+  const rows = (results ?? []).map((r) =>
+    `<tr>${[r.net_date, r.kind, r.target, r.status, r.created_at].map((v) => `<td>${escapeHtml(v)}</td>`).join("")}</tr>`).join("");
+  return new Response(HTML(`
+    <div class="card">
+      <h1>Net posts</h1>
+      <p class="muted">${env.TRYPOST_API_KEY ? "Posting is on for the accounts set in wrangler.jsonc." : "Posting is off: TRYPOST_API_KEY isn't set."}</p>
+      ${roster ? `<h2>Next net: ${escapeHtml(formatDateDisplay(roster.netDate))}</h2>` : ""}
+      ${previews}
+      <h2>Sent</h2>
+      <table><thead><tr><th>Net</th><th>Post</th><th>Where</th><th>Status</th><th>Time (UTC)</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5">Nothing yet.</td></tr>`}</tbody></table>
+    </div>`), { headers: PRIVATE_HTML });
+}
+
 async function handleApiUpcoming(env: Env) {
   const weekday = await inferNetWeekday(env);
   const dates = buildScheduleDates(weekday, new Date(), 14, 1);
@@ -1284,6 +1336,8 @@ export default Sentry.withSentry(
         if (pathname === "/signup/admin" && request.method === "GET") return handleSignupAdminGET(request, env);
         if (pathname === "/signup/admin/delete" && request.method === "POST") return handleSignupAdminDeletePOST(request, env);
 
+        if (pathname === "/signup/admin/posts" && request.method === "GET") return handlePostsAdminGET(request, env);
+
         if (pathname === "/view" && request.method === "GET") return handleView(env, request);
 
         // Per-net detail: /net/:id (behind Cloudflare Access)
@@ -1316,6 +1370,11 @@ export default Sentry.withSentry(
         Sentry.captureException(err);
         return new Response("Internal Error", { status: 500 });
       }
+    },
+
+    // Every hour (wrangler.jsonc "triggers")
+    async scheduled(controller, env: Env) {
+      await announceNets(env, new Date(controller.scheduledTime));
     },
   } satisfies ExportedHandler<Env>,
 );

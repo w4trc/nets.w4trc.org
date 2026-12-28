@@ -28,6 +28,8 @@
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["LiveNet"] }
 	],
+	// Hourly check for net posts that are due (src/announce.ts)
+	"triggers": { "crons": ["0 * * * *"] },
 	// Environment vars (non-secret)
 	"vars": {
 		"DISTRO": "netcontrol@w4trc.org",
@@ -41,7 +43,14 @@
 		"SENTRY_ENVIRONMENT": "production",
 		"SENTRY_RELEASE": "nets-w4trc-org@1.0.0",
 		// Callsign lookups for /live; also needs the NETS_LOOKUP_TOKEN secret (same value as on the membership worker)
-		"MEMBERSHIP_LOOKUP_URL": "https://members.w4trc.org/api/nets/resolve"
+		"MEMBERSHIP_LOOKUP_URL": "https://members.w4trc.org/api/nets/resolve",
+		// Net posts through TryPost; also needs the TRYPOST_API_KEY secret. An empty ID turns that platform off.
+		"TRYPOST_URL": "https://post.joshuacarmack.com",
+		"TRYPOST_FACEBOOK_ACCOUNT_ID": "",
+		"TRYPOST_DISCORD_ACCOUNT_ID": "",
+		"TRYPOST_DISCORD_CHANNEL_ID": "",
+		"NET_TIME": "8:30 PM",
+		"NET_FREQUENCY": "146.970 MHz (-), PL 123.0"
 	}
 	
 
