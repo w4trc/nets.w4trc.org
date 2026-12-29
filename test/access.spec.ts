@@ -87,7 +87,8 @@ describe('officer pages', () => {
 });
 
 it('public pages need no login', async () => {
-	for (const path of ['/signup', '/signup/new?net_date=2099-01-01&role=backup', '/submit', '/live', '/watch', '/view', '/api/stats', '/api/nets', '/api/upcoming']) {
+	const nextNet = (await (await call('/api/upcoming')).text()).split('\n')[0]; // sign-ups are for scheduled nets only
+	for (const path of ['/signup', `/signup/new?net_date=${nextNet}&role=backup`, '/submit', '/live', '/watch', '/view', '/api/stats', '/api/nets', '/api/upcoming']) {
 		expect((await call(path)).status, path).toBe(200);
 	}
 });

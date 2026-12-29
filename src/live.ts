@@ -200,7 +200,12 @@ export async function saveLiveNet(db: D1Database, s: LiveSubmission): Promise<Sa
   return { id: row?.id ?? null, duplicate: false, changed: true };
 }
 
-export async function handleCallsignLookup(request: Request, env: LookupEnv) {
+export async function handleCallsignLookup(request: Request, env: LookupEnv & { LOOKUP_LIMIT?: RateLimit }) {
+  // Net control works without a login, so this is open to anyone; the limit keeps it from being used to list the members
+  if (env.LOOKUP_LIMIT) {
+    const { success } = await env.LOOKUP_LIMIT.limit({ key: request.headers.get("CF-Connecting-IP") ?? "unknown" });
+    if (!success) return json({ results: [], error: "Too many lookups; wait a minute" }, 429);
+  }
   const url = new URL(request.url);
   const calls = (url.searchParams.get("calls") ?? "").split(/[\s,;]+/).filter(Boolean);
   const results = await lookupCallsigns(env, calls);
@@ -270,7 +275,6 @@ export const LIVE_STYLES = `
   .t { color:var(--muted); font-size:.8rem; display:block; }
   .x { background:transparent; border:1px solid var(--border); color:var(--muted); border-radius:8px; padding:4px 9px; cursor:pointer; }
   .x:hover { color:#fecaca; border-color: rgba(239,68,68,.5); }
-  #msg:empty { display:none; }
   .table-wrap { overflow-x:auto; }
   .tog .lbl, .pos-m { display:none; }
   /* In & out / Comment / Announcement: one choice per caller */
@@ -278,6 +282,7 @@ export const LIVE_STYLES = `
   .seg button { background:transparent; border:0; border-right:1px solid var(--border); color:var(--muted); font:inherit; font-weight:700; padding:7px 10px; cursor:pointer; white-space:nowrap; transition: background .12s, color .12s; }
   .seg button:hover { color: var(--text); }
   .seg button:last-child { border-right:0; }
+  .seg button.on { box-shadow: inset 0 -3px 0 currentColor; } /* a bar as well as a color */
   .seg button.on[data-type="in_out"] { background:#14532d; color:#bbf7d0; }
   .seg button.on[data-type="comment"] { background:#78350f; color:#fde68a; }
   .seg button.on[data-type="announcement"] { background:#4c1d95; color:#ddd6fe; }
@@ -298,8 +303,8 @@ export const LIVE_STYLES = `
     .entry input[type=text] { flex: 1 1 100%; min-width: 0; font-size: 1.25rem; padding: 12px; }
     .entry .chk { flex: 1; justify-content: center; min-height: 48px; border: 1px solid var(--border); border-radius: 12px; }
     .entry .btn { flex: 1; min-height: 48px; font-size: 1rem; }
-    .stats { grid-template-columns: repeat(5, 1fr); gap: 6px; }
-    .stat { text-align: center; padding: 8px 2px; font-size: .56rem; letter-spacing: .02em; overflow: hidden; }
+    .stats { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+    .stat { text-align: center; padding: 8px 0; font-size: .68rem; letter-spacing: 0; text-transform: none; overflow: hidden; }
     .stat strong { font-size: 1.4rem; }
     .table-wrap { overflow: visible; }
     #checkins, #checkins tbody { display: block; }
@@ -349,7 +354,7 @@ export function renderLivePage(siteKey: string) {
           <h1>Net control</h1>
           <p class="muted">Keep this page open during the net. It saves in this browser as you go, so a reload loses nothing. Submit when the net is closed.</p>
         </div>
-        <div class="onair" id="onair" role="status"><span class="dot"></span><span id="onair_label">Not started</span><span class="clock" id="onair_clock"></span></div>
+        <div class="onair" id="onair"><span class="dot"></span><span id="onair_label" role="status">Not started</span><span class="clock" id="onair_clock"></span></div>
       </div>
       <div class="share-live">
         <label class="chk"><input type="checkbox" id="share_live" checked /> Share on Follow live</label>
@@ -357,7 +362,8 @@ export function renderLivePage(siteKey: string) {
         <span id="share_status" role="status"></span>
       </div>
 
-      <div id="msg" style="margin-top:14px;"></div>
+      <div id="msg" role="status" style="margin-top:14px;"></div>
+      <div id="say" class="sr-only" role="status"></div>
 
       <section class="sec">
       <h2 class="sec-h"><span>1</span> The net</h2>
@@ -406,7 +412,7 @@ export function renderLivePage(siteKey: string) {
       <form class="entry" id="entry" autocomplete="off">
         <input type="text" id="new_call" placeholder="Callsign, then Enter" aria-label="Callsign checking in" autocapitalize="characters" spellcheck="false" />
         <div class="seg" id="new_type" role="group" aria-label="What they said">
-          <button type="button" data-type="in_out" class="on">In &amp; out</button><button type="button" data-type="comment">Comment</button><button type="button" data-type="announcement">Announcement</button>
+          <button type="button" data-type="in_out" class="on" aria-pressed="true">In &amp; out</button><button type="button" data-type="comment" aria-pressed="false">Comment</button><button type="button" data-type="announcement" aria-pressed="false">Announcement</button>
         </div>
         <label class="chk"><input type="checkbox" id="new_echolink" /> EchoLink</label>
         <button class="btn" type="submit">Check in</button>
@@ -417,7 +423,7 @@ export function renderLivePage(siteKey: string) {
 
       <div class="table-wrap">
         <table id="checkins">
-          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>Said</th><th>Notes</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>Callsign</th><th>Name</th><th>Found in</th><th>EchoLink</th><th>Said</th><th>Notes</th><th><span class="sr-only">Remove</span></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -473,12 +479,17 @@ const LIVE_SCRIPT = String.raw`
     if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
     return 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
   }
+  // The key that lets only this browser update the net on Follow live; made here so a lost answer can't lose it
+  function claimKey() {
+    if (!window.crypto || !crypto.getRandomValues) return '';
+    return Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(24)), function (x) { return x.toString(16).padStart(2, '0'); }).join('');
+  }
+  // Same rule as normalizeLookupCallsign in lookup.ts
   function normCall(raw) {
-    var parts = String(raw || '').toUpperCase().trim().split('/');
-    var base = parts.reduce(function (a, b) { return b.length > a.length ? b : a; }, '');
-    var call = base.replace(/[^A-Z0-9]/g, '');
-    if (call.length < 3 || call.length > 7 || !/\d/.test(call) || !/[A-Z]/.test(call)) return null;
-    return call;
+    var calls = String(raw || '').toUpperCase().split('/')
+      .map(function (p) { return p.replace(/[^A-Z0-9]/g, ''); })
+      .filter(function (p) { return p.length >= 3 && p.length <= 7 && /\d/.test(p) && /[A-Z]/.test(p); });
+    return calls.length ? calls.reduce(function (a, b) { return b.length > a.length ? b : a; }) : null;
   }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c]; });
@@ -486,7 +497,7 @@ const LIVE_SCRIPT = String.raw`
 
   var state = load() || fresh();
   function fresh() {
-    return { uid: uid(), share: true, live_key: '', net_date: today(), start_hm: '', end_hm: '', nc_call: '', nc_name: '', nc_src: '', bk_call: '', bk_name: '', bk_src: '', comments: '', checkins: [] };
+    return { uid: uid(), share: true, live_key: '', claim_key: claimKey(), net_date: today(), start_hm: '', end_hm: '', nc_call: '', nc_name: '', nc_src: '', bk_call: '', bk_name: '', bk_src: '', comments: '', checkins: [] };
   }
   function load() {
     try { var s = JSON.parse(localStorage.getItem(KEY) || 'null'); return s && s.uid ? s : null; } catch (e) { return null; }
@@ -545,7 +556,7 @@ const LIVE_SCRIPT = String.raw`
     var off = ended === true || !wantsLive();
     if (off && !state.live_key) { shareStatus(); return Promise.resolve(); }
     if (pushing && ended !== true) { pushAgain = true; return Promise.resolve(); }
-    var body = { uid: state.uid, key: state.live_key || null, state: liveState(), ended: off };
+    var body = { uid: state.uid, key: state.live_key || null, claim_key: state.claim_key || null, state: liveState(), ended: off };
     if (!body.key) {
       var tokenEl = document.querySelector('[name="cf-turnstile-response"]');
       body.turnstile = tokenEl ? tokenEl.value : null;
@@ -563,17 +574,20 @@ const LIVE_SCRIPT = String.raw`
             if (body.turnstile && window.turnstile) try { turnstile.reset(); } catch (e) {}
           }
         } else if (d.reason === 'needs_check') {
+          state.live_key = ''; store(); // cleared after hours of quiet, so go live again from the start
           shareNote = 'Waiting for the human check below before going live...';
           if (body.turnstile && window.turnstile) try { turnstile.reset(); } catch (e) {}
           schedulePush(2500);
         } else if (d.reason === 'bad_key') {
-          state.live_key = ''; store(); shareNote = ''; schedulePush(500);
+          state.live_key = ''; store();
+          shareNote = 'Follow live is being updated from another browser. This log still saves here.';
+          schedulePush(60000);
         } else {
           shareNote = d.error || 'Could not reach the Follow live page.';
           if (d.reason === 'busy') schedulePush(60000);
         }
       })
-      .catch(function () { shareNote = 'Offline; the Follow live page will catch up when the connection is back.'; schedulePush(5000); })
+      .catch(function () { if (body.turnstile && window.turnstile) try { turnstile.reset(); } catch (e) {} shareNote = 'Offline; the Follow live page will catch up when the connection is back.'; schedulePush(5000); })
       .then(function () {
         pushing = false; shareStatus();
         if (pushAgain) { pushAgain = false; schedulePush(); }
@@ -585,6 +599,9 @@ const LIVE_SCRIPT = String.raw`
   function message(kind, html) {
     $('msg').innerHTML = html ? '<div class="' + kind + '">' + html + '</div>' : '';
   }
+
+  // For screen readers: things a sighted net control sees happen in the table
+  function say(text) { $('say').textContent = text; }
 
   /* ---- lookups ---- */
   function lookup(calls) {
@@ -624,8 +641,8 @@ const LIVE_SCRIPT = String.raw`
 
   var TYPE_LABEL = { in_out: 'In & out', comment: 'Comment', announcement: 'Announcement' };
   function typeSeg(type, i) {
-    return '<div class="seg" role="group" aria-label="What they said">' + ['in_out', 'comment', 'announcement'].map(function (t) {
-      return '<button type="button" data-act="type" data-type="' + t + '"' + (i == null ? '' : ' data-i="' + i + '"') + (t === type ? ' class="on"' : '') + '>' + esc(TYPE_LABEL[t]) + '</button>';
+    return '<div class="seg" role="group" aria-label="What ' + esc(state.checkins[i].callsign) + ' said">' + ['in_out', 'comment', 'announcement'].map(function (t) {
+      return '<button type="button" data-act="type" data-type="' + t + '"' + ' data-i="' + i + '" aria-pressed="' + (t === type) + '"' + (t === type ? ' class="on"' : '') + '>' + esc(TYPE_LABEL[t]) + '</button>';
     }).join('') + '</div>';
   }
 
@@ -637,6 +654,7 @@ const LIVE_SCRIPT = String.raw`
       var c = state.checkins[i];
       c.in_at = c.in_at || new Date().toISOString();
       if (type && type !== 'in_out') { c.checkin_type = type; c.done = false; }
+      if (echolink) c.echolink = true;
       message('ok', esc(call) + ' is already checked in (#' + (i + 1) + ').');
       save(); render(); flash(call);
       return true;
@@ -645,7 +663,7 @@ const LIVE_SCRIPT = String.raw`
     var row = { callsign: call, name: '', source: 'pending', is_member: false, echolink: !!echolink, checkin_type: type || 'in_out', in_at: new Date().toISOString(), out_at: null, notes: '' };
     state.checkins.push(row);
     save(); render();
-    lookupRows([call]);
+    say(call + ' checked in, number ' + state.checkins.length);
     return true;
   }
 
@@ -689,7 +707,7 @@ const LIVE_SCRIPT = String.raw`
       tbody.innerHTML = state.checkins.map(function (c, i) {
         var src = c.source || 'not_found';
         var tog = function (act, label, on) {
-          return '<label class="chk tog"><input type="checkbox" data-act="' + act + '" data-i="' + i + '"' + (on ? ' checked' : '') + ' />' +
+          return '<label class="chk tog"><input type="checkbox" data-act="' + act + '" data-i="' + i + '"' + (on ? ' checked' : '') + ' aria-label="' + label + ' for ' + esc(c.callsign) + '" />' +
             '<span class="lbl">' + label + '</span></label>';
         };
         return '<tr data-call="' + esc(c.callsign) + '">' +
@@ -720,7 +738,8 @@ const LIVE_SCRIPT = String.raw`
     badge.textContent = SOURCE_LABEL[src] || src;
     tr.querySelector('[data-act="echolink"]').checked = !!c.echolink;
     Array.prototype.forEach.call(tr.querySelectorAll('[data-act="type"]'), function (b) {
-      b.classList.toggle('on', b.getAttribute('data-type') === (c.checkin_type || 'in_out'));
+      var on = b.getAttribute('data-type') === (c.checkin_type || 'in_out');
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
     });
   }
 
@@ -743,7 +762,7 @@ const LIVE_SCRIPT = String.raw`
     var back = state.checkins.filter(function (c) { return c.checkin_type === 'comment' || c.checkin_type === 'announcement'; });
     $('goback').innerHTML = back.length
       ? '<div class="goback"><strong>Go back to:</strong> ' + back.map(function (c) {
-          return '<button type="button" data-goback="' + esc(c.callsign) + '"' + (c.done ? ' class="done"' : '') + ' title="' + esc(TYPE_LABEL[c.checkin_type]) + '">' + esc(c.callsign) + (c.checkin_type === 'announcement' ? ' (announcement)' : '') + '</button>';
+          return '<button type="button" data-goback="' + esc(c.callsign) + '"' + (c.done ? ' class="done"' : '') + ' aria-pressed="' + !!c.done + '" title="' + esc(TYPE_LABEL[c.checkin_type]) + '">' + esc(c.callsign) + (c.checkin_type === 'announcement' ? ' (announcement)' : '') + '</button>';
         }).join('') + '</div>'
       : '';
   }
@@ -755,6 +774,8 @@ const LIVE_SCRIPT = String.raw`
     if (!c) return;
     c.done = !c.done;
     save(); renderStats(); flash(call);
+    var again = $('goback').querySelector('[data-goback="' + call + '"]');
+    if (again) again.focus(); // the list was redrawn
   });
 
   $('checkins').addEventListener('change', function (e) {
@@ -792,13 +813,18 @@ const LIVE_SCRIPT = String.raw`
     state.checkins.splice(Number(t.getAttribute('data-i')), 1);
     save(); render();
     message('ok', 'Removed ' + esc(c.callsign) + '.');
+    var next = $('checkins').querySelectorAll('[data-act="remove"]')[Number(t.getAttribute('data-i'))];
+    (next || $('new_call')).focus();
   });
 
   // What the next caller said; goes back to "In & out" after each check-in
   var newType = 'in_out';
   function setNewType(t) {
     newType = t;
-    Array.prototype.forEach.call($('new_type').querySelectorAll('button'), function (b) { b.classList.toggle('on', b.getAttribute('data-type') === t); });
+    Array.prototype.forEach.call($('new_type').querySelectorAll('button'), function (b) {
+      var on = b.getAttribute('data-type') === t;
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', on);
+    });
   }
   $('new_type').addEventListener('click', function (e) {
     var t = e.target.getAttribute && e.target.getAttribute('data-type');
@@ -814,8 +840,12 @@ const LIVE_SCRIPT = String.raw`
     if (askingOld) { askAboutOldLog(); return; }
     // Several calls at once ("K4ABC KN4XYZ") are fine too
     var calls = v.split(/[\s,;]+/).filter(Boolean);
-    var ok = true;
+    var ok = true, known = {};
+    state.checkins.forEach(function (c) { known[c.callsign] = true; });
     calls.forEach(function (c) { ok = addCheckin(c, $('new_echolink').checked, newType) && ok; });
+    // One request for all of them
+    var added = calls.map(normCall).filter(function (c, i, all) { return c && !known[c] && all.indexOf(c) === i; });
+    if (added.length) lookupRows(added);
     if (ok) { $('new_call').value = ''; $('new_echolink').checked = false; setNewType('in_out'); }
     $('new_call').focus();
   });
@@ -855,12 +885,21 @@ const LIVE_SCRIPT = String.raw`
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
         if (!d || state.net_date !== forDate || state.nc_call || state.bk_call) return;
+        state.auto_nc = d.primary ? d.primary.callsign : ''; state.auto_bk = d.backup ? d.backup.callsign : '';
         if (d.primary) { $('nc_call').value = d.primary.callsign; if (!state.nc_name) { state.nc_name = d.primary.name; $('nc_name').value = d.primary.name; } lookupOperator('nc'); }
         if (d.backup) { $('bk_call').value = d.backup.callsign; if (!state.bk_name) { state.bk_name = d.backup.name; $('bk_name').value = d.backup.name; } lookupOperator('bk'); }
       })
       .catch(function () {});
   }
   fillOperators();
+  // Another date has other people signed up, unless net control typed someone in
+  $('net_date').addEventListener('change', function () {
+    if (!state.net_date || (state.nc_call || '') !== (state.auto_nc || '') || (state.bk_call || '') !== (state.auto_bk || '')) return;
+    ['nc_call', 'nc_name', 'nc_src', 'bk_call', 'bk_name', 'bk_src', 'auto_nc', 'auto_bk'].forEach(function (k) { state[k] = ''; });
+    ['nc_call', 'nc_name', 'bk_call', 'bk_name'].forEach(function (id) { $(id).value = ''; });
+    $('nc_call_src').textContent = ''; $('bk_call_src').textContent = '';
+    save(); fillOperators();
+  });
 
   /* ---- submit ---- */
   var submitting = false;
@@ -918,6 +957,20 @@ const LIVE_SCRIPT = String.raw`
       .then(function () { submitting = false; $('submit').disabled = false; $('submit').textContent = 'Submit net log'; });
   }
 
+  // This log open in two tabs: take over what the other tab saved, so neither overwrites the other
+  function adopt(next) {
+    if (submitting || !next || !next.uid || !Array.isArray(next.checkins) || (next.saved_at || 0) <= (state.saved_at || 0)) return;
+    state = next; oldLog = askingOld = false;
+    var fields = { net_date: 'net_date', start_time: 'start_hm', end_time: 'end_hm', nc_call: 'nc_call', nc_name: 'nc_name', bk_call: 'bk_call', bk_name: 'bk_name', comments: 'comments' };
+    Object.keys(fields).forEach(function (id) { if ($(id).value !== (state[fields[id]] || '')) $(id).value = state[fields[id]] || ''; });
+    $('nc_call_src').textContent = SOURCE_LABEL[state.nc_src] || ''; $('bk_call_src').textContent = SOURCE_LABEL[state.bk_src] || '';
+    $('share_live').checked = state.share !== false;
+    message('', ''); render(); updateOnAir(); shareStatus();
+  }
+  window.addEventListener('storage', function (e) {
+    if (e.key === KEY && e.newValue) try { adopt(JSON.parse(e.newValue)); } catch (x) {}
+  });
+
   function resetForm() {
     ['net_date', 'start_time', 'end_time', 'nc_call', 'nc_name', 'bk_call', 'bk_name', 'comments'].forEach(function (id) { $(id).value = ''; });
     $('net_date').value = state.net_date;
@@ -969,7 +1022,7 @@ const LIVE_SCRIPT = String.raw`
       label = 'Net closed'; clock = Math.round((Date.parse(end) - Date.parse(start)) / 60000) + ' min'; cls = 'onair closed';
     }
     el.className = cls;
-    $('onair_label').textContent = label;
+    if ($('onair_label').textContent !== label) $('onair_label').textContent = label; // a change is read aloud
     $('onair_clock').textContent = clock;
   }
   setInterval(updateOnAir, 1000);
@@ -986,7 +1039,9 @@ const LIVE_SCRIPT = String.raw`
   if (unnamed.length) lookupRows(unnamed);
   // A tab left open since an earlier day moves on to today by itself
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState !== 'visible' || submitting || askingOld) return;
+    if (document.visibilityState !== 'visible') return;
+    adopt(load()); // a sleeping tab may have missed the other tab's changes
+    if (submitting || askingOld) return;
     if (isYesterdaysBlank()) { state = fresh(); message('', ''); resetForm(); fillOperators(); }
     else if (!oldLog && isLeftOver()) { oldLog = askingOld = true; updateOnAir(); askAboutOldLog(); }
   });

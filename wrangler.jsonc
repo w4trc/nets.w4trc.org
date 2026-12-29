@@ -28,6 +28,10 @@
 	"migrations": [
 		{ "tag": "v1", "new_sqlite_classes": ["LiveNet"] }
 	],
+	// Callsign lookups on /live are open to anyone; at most 30 requests (10 callsigns each) a minute per visitor
+	"ratelimits": [
+		{ "name": "LOOKUP_LIMIT", "namespace_id": "7301", "simple": { "limit": 30, "period": 60 } }
+	],
 	// Environment vars (non-secret)
 	"vars": {
 		"DISTRO": "netcontrol@w4trc.org",
