@@ -13,6 +13,7 @@
 // Submit still saves to D1 exactly as before; the object only carries the live view.
 
 import { DurableObject } from "cloudflare:workers";
+import { isNetDate } from "./dates";
 import { CHECKIN_TYPES, MAX_CHECKINS, type CheckinType } from "./live";
 import { normalizeLookupCallsign, tidyName } from "./lookup";
 
@@ -65,7 +66,7 @@ function operator(call: unknown, name: unknown) {
 /** Turn what the /live page sent into the public snapshot. Lenient: a net in progress can have blanks. */
 export function parseWatchState(body: any, now = new Date()): WatchSnapshot {
   const s = body && typeof body === "object" ? body : {};
-  const net_date = /^\d{4}-\d{2}-\d{2}$/.test(String(s.net_date ?? "")) ? String(s.net_date) : null;
+  const net_date = isNetDate(s.net_date) ? s.net_date : null;
   const start_time = isoOrNull(s.start_time);
   const end_time = isoOrNull(s.end_time);
 
