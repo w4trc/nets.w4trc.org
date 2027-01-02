@@ -126,6 +126,7 @@ const HTML = (body: string, title = body.match(/<h1[^>]*>([^<]+)</)?.[1].trim())
   .err { background: var(--err); border:1px solid var(--errb); padding:10px 12px; border-radius: 12px; margin-bottom:12px; }
   a { color: var(--amber-soft); }
   .spacer { height: 6px; }
+  .site-foot { margin-top: 40px; color: var(--muted); font-size: .85rem; text-align: center; }
   .lab { font-weight:600; margin: 12px 0 6px; color: #d4d8e2; }
   .sr-only { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip-path: inset(50%); white-space:nowrap; border:0; }
   .skip:focus { position:static; width:auto; height:auto; margin:0; clip-path:none; display:inline-block; padding:10px 14px; }
@@ -153,6 +154,7 @@ ${WATCH_STYLES}
     <main id="main">
     ${body}
     </main>
+    <footer class="site-foot">&copy; ${clubToday().slice(0, 4)} Kingsport Amateur Radio Club. All rights reserved.</footer>
   </div>
   <script>(function(){var p=location.pathname;document.querySelectorAll('.site-nav a').forEach(function(a){if(a.getAttribute('href')===p){a.classList.add('on');a.setAttribute('aria-current','page');}});})();</script>
 </body>
